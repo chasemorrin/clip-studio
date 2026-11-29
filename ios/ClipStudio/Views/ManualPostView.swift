@@ -61,6 +61,7 @@ struct ManualImport: Identifiable, Hashable {
 enum ShareFiles {
     static func isVideo(_ url: URL) -> Bool {
         UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) ?? false
+    }
 }
 
 /// Schedule or post finished media as is: add a title and caption, pick a time.

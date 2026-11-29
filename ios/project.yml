@@ -61,6 +61,8 @@ targets:
           - "Info.plist"
           - "ClipStudioWidget.entitlements"
       - path: Shared
+        excludes:
+          - "ShareInbox.swift"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chasemorrin.clipstudio.widget
