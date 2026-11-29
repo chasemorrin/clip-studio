@@ -52,6 +52,7 @@ struct OpenSaved: Hashable {
 
 struct HomeView: View {
     @EnvironmentObject var session: SessionStore
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var store = ProjectStore.shared
     @ObservedObject private var ideaLink = IdeaLink.shared
     @State private var openSaved: OpenSaved?
@@ -205,6 +206,41 @@ struct HomeView: View {
                 Task { await loadManual(picks) }
             }
             .task { await session.refreshProfile() }
+            // Shared from Photos (Share → Clip Studio).
+            .task { await importShared() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await importShared() } }
+            }
+            .onOpenURL { url in
+                if url.host() == "import" { Task { await importShared() } }
+            }
+        }
+    }
+
+    /// Picks up videos/photos shared from Photos. One video goes in the preview so you can choose
+    /// Claude, On-device or Manual; photos or several items open the manual post screen.
+    private func importShared() async {
+        guard ShareInbox.hasItems else { return }
+        let urls = ShareInbox.take()
+        guard !urls.isEmpty else { return }
+        ideaLink.openClips = true  // switch to the Clips tab
+        // Back to the start of the Clips tab.
+        footage = nil; openSaved = nil; manualVideo = nil; photos = nil; mixed = nil
+        error = nil
+        let videos = urls.filter(ShareFiles.isVideo)
+        if urls.count == 1, let video = videos.first {
+            selected = Footage(url: video, useClaude: false)
+            return
+        }
+        loading = true
+        defer { loading = false }
+        let imported = await ManualImport.load(urls: urls)
+        if imported.items.isEmpty {
+            error = "Couldn't open what was shared. Try choosing it here instead."
+        } else if videos.isEmpty {
+            photos = PhotoImport(images: imported.items.compactMap(\.image))
+        } else {
+            mixed = imported
         }
     }
 

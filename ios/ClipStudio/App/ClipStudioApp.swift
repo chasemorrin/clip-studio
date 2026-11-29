@@ -39,6 +39,7 @@ struct RootView: View {
 }
 
 struct MainTabs: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var tab = 0
     @ObservedObject private var ideaLink = IdeaLink.shared
 
@@ -64,6 +65,11 @@ struct MainTabs: View {
         // Tapping the home-screen widget opens the Calendar.
         .onOpenURL { url in
             if url.scheme == "clipstudio", url.host() == "calendar" { tab = 1 }
+            // Shared from Photos: the Clips tab picks it up.
+            if url.scheme == "clipstudio", url.host() == "import" { tab = 0 }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, ShareInbox.hasItems { tab = 0 }
         }
     }
 }

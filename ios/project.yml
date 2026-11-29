@@ -26,6 +26,7 @@ targets:
       - path: Shared
     dependencies:
       - target: ClipStudioWidget
+      - target: ClipStudioShare
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chasemorrin.clipstudio
@@ -73,5 +74,34 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: ClipStudioWidget/ClipStudioWidget.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.chasemorrin.clipstudio]
+  ClipStudioShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ClipStudioShare
+        excludes:
+          - "Info.plist"
+          - "ClipStudioShare.entitlements"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.chasemorrin.clipstudio.share
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: ClipStudioShare/Info.plist
+      properties:
+        CFBundleDisplayName: Clip Studio
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsMovieWithMaxCount: 10
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+    entitlements:
+      path: ClipStudioShare/ClipStudioShare.entitlements
       properties:
         com.apple.security.application-groups: [group.com.chasemorrin.clipstudio]

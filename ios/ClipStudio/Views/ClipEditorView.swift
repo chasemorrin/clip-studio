@@ -161,10 +161,12 @@ struct ClipEditorView: View {
                 trimRow(label: "Start", value: $clip.start, isStart: true)
                 trimRow(label: "End", value: $clip.end, isStart: false)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Title").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                    TextField("Title for your calendar", text: $clip.title)
-                        .textFieldStyle(.roundedBorder)
+                if !reEditing {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Title").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        TextField("Title for your calendar", text: $clip.title)
+                            .textFieldStyle(.roundedBorder)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -174,6 +176,48 @@ struct ClipEditorView: View {
                     Text("Shows near the top for the first \(Int(ClipRenderer.textSeconds)) seconds.").font(.caption).foregroundStyle(.secondary)
                 }
 
+                if !reEditing {
+                    postDetails
+                }
+
+                if onSaveToPost == nil {
+                    CarouselEditor(items: Binding(get: { clip.carousel },
+                                                  set: { clip.extras = $0.isEmpty ? nil : $0 }))
+                    Toggle("Keep this clip", isOn: $clip.keep)
+                } else {
+                    Text("The caption, hashtags and titles are on the post's page.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                exportSection
+
+                if let message {
+                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .padding()
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .workingOverlay(savingToPost ? (rendering ? "Making the new version…" : "Saving to the post…") : nil,
+                        progress: savingToPost && rendering ? renderProgress : nil)
+        .interactiveDismissDisabled(savingToPost)
+        .navigationBarBackButtonHidden(savingToPost)
+        .navigationTitle(clip.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { looper.load(url: analysis.url, start: clip.start, end: clip.end) }
+        .onDisappear { looper.pause() }
+        .onChange(of: clip.start) { _, _ in rangeChanged() }
+        .onChange(of: clip.end) { _, _ in rangeChanged() }
+        .onChange(of: clip.onScreenText) { _, _ in output = nil; saved = false }
+        .sheet(isPresented: $showSchedule) { ScheduleSheet(clip: $clip, analysis: analysis) }
+    }
+
+    /// Editing a clip that's already a post: only the video itself (length, text, framing) changes here.
+    private var reEditing: Bool { onSaveToPost != nil }
+
+    /// Caption, hashtags and YouTube title, for a new clip.
+    @ViewBuilder
+    private var postDetails: some View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 4) {
                         Image(systemName: "camera.fill").foregroundStyle(Theme.accent)
@@ -230,30 +274,6 @@ struct ClipEditorView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
-                if onSaveToPost == nil {
-                    CarouselEditor(items: Binding(get: { clip.carousel },
-                                                  set: { clip.extras = $0.isEmpty ? nil : $0 }))
-                }
-
-                Toggle("Keep this clip", isOn: $clip.keep)
-
-                exportSection
-
-                if let message {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            .padding()
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(clip.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear { looper.load(url: analysis.url, start: clip.start, end: clip.end) }
-        .onDisappear { looper.pause() }
-        .onChange(of: clip.start) { _, _ in rangeChanged() }
-        .onChange(of: clip.end) { _, _ in rangeChanged() }
-        .onChange(of: clip.onScreenText) { _, _ in output = nil; saved = false }
-        .sheet(isPresented: $showSchedule) { ScheduleSheet(clip: $clip, analysis: analysis) }
     }
 
     /// The clip's framing, set up automatically the first time.
@@ -327,11 +347,13 @@ struct ClipEditorView: View {
             }
             .buttonStyle(.borderedProminent)
         }
-        if rendering {
+        if rendering && !savingToPost {
             VStack(alignment: .leading, spacing: 6) {
                 ProgressView(value: renderProgress)
                 Text("Making the clip…").font(.footnote).foregroundStyle(.secondary)
             }
+        } else if rendering {
+            EmptyView()
         } else if let output {
             VStack(spacing: 10) {
                 Button {
@@ -369,6 +391,10 @@ struct ClipEditorView: View {
     private func saveToPost(_ save: (URL, ClipSuggestion) async throws -> Void) async {
         savingToPost = true
         defer { savingToPost = false }
+        await BackgroundWork.run("Saving clip") { await doSaveToPost(save) }
+    }
+
+    private func doSaveToPost(_ save: (URL, ClipSuggestion) async throws -> Void) async {
         if output == nil || !FileManager.default.fileExists(atPath: output!.path) { await render() }
         guard let file = output else { return }
         do {

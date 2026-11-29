@@ -268,9 +268,8 @@ final class PostsStore: ObservableObject {
         let media = try await APIClient.shared.upload(file: file)
         // Only the clip (the first item) changes; a carousel's other items stay.
         let rest = post.media.dropFirst().map { ["key": $0.key, "type": $0.type] }
+        // Only the video changes here; the title and caption are edited on the post's page.
         var body: [String: Any] = [
-            "title": clip.title,
-            "caption": clip.fullCaption,
             "media": [["key": media.key, "type": media.type]] + rest,
         ]
         if let sourceAssetID, let plan = ClipPlan(clip: clip, assetId: sourceAssetID).json { body["plan"] = plan }

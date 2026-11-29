@@ -39,6 +39,28 @@ struct ManualImport: Identifiable, Hashable {
         }
         return ManualImport(items: items)
     }
+
+    /// Files shared from Photos (Share → Clip Studio).
+    static func load(urls: [URL]) async -> ManualImport {
+        var items: [ManualItem] = []
+        for url in urls.prefix(10) {
+            if ShareFiles.isVideo(url) {
+                let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                gen.appliesPreferredTrackTransform = true
+                gen.maximumSize = CGSize(width: 400, height: 400)
+                let thumb = (try? await gen.image(at: CMTime(seconds: 0.5, preferredTimescale: 600))).map { UIImage(cgImage: $0.image) }
+                items.append(ManualItem(image: nil, videoURL: url, thumbnail: thumb ?? UIImage(systemName: "video")!))
+            } else if let image = UIImage(contentsOfFile: url.path) {
+                items.append(ManualItem(image: image, videoURL: nil, thumbnail: image))
+            }
+        }
+        return ManualImport(items: items)
+    }
+}
+
+enum ShareFiles {
+    static func isVideo(_ url: URL) -> Bool {
+        UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) ?? false
 }
 
 /// Schedule or post finished media as is: add a title and caption, pick a time.
