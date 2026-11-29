@@ -58,13 +58,16 @@ struct CaptionTextView: UIViewRepresentable {
         // Comparing with what we last sent or received, not with the text view's own text,
         // avoids an endless loop when UIKit stores the text slightly differently.
         if text != c.lastText {
+            // While typing, SwiftUI can briefly hand back an older version of the text (one
+            // keystroke behind). Applying it would yank the cursor, so skip it.
+            if v.isFirstResponder, c.recentlyTyped.contains(text) { return }
             c.lastText = text
             if v.text != text {
-                let sel = v.selectedRange
+                let old = v.text ?? ""
+                let sel = v.selectedRange.location
                 c.applying = true
                 v.text = text
-                let len = (v.text as NSString).length
-                v.selectedRange = NSRange(location: min(sel.location, len), length: 0)
+                v.selectedRange = NSRange(location: Self.cursorAfterChange(from: old, to: text, cursor: sel), length: 0)
                 c.applying = false
             }
         }
@@ -80,10 +83,27 @@ struct CaptionTextView: UIViewRepresentable {
         }
     }
 
+    /// Where the cursor belongs after the text changes from outside: it stays put before the
+    /// change, moves to the end of what was added, or shifts along after it.
+    static func cursorAfterChange(from old: String, to new: String, cursor: Int) -> Int {
+        let a = Array(old.utf16), b = Array(new.utf16)
+        var prefix = 0
+        while prefix < a.count, prefix < b.count, a[prefix] == b[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < a.count - prefix, suffix < b.count - prefix,
+              a[a.count - 1 - suffix] == b[b.count - 1 - suffix] { suffix += 1 }
+        let cursor = min(cursor, a.count)
+        if cursor >= a.count - suffix { return max(0, min(cursor + (b.count - a.count), b.count)) }
+        if cursor <= prefix { return min(cursor, b.count) }
+        return b.count - suffix
+    }
+
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: CaptionTextView
         /// The text last sent to or taken from SwiftUI.
         var lastText: String
+        /// The last few versions typed (not counting the current one), to spot stale echoes.
+        var recentlyTyped: [String] = []
         /// True while the app itself is setting the text or cursor (not the person typing).
         var applying = false
         init(_ parent: CaptionTextView) {
@@ -93,6 +113,9 @@ struct CaptionTextView: UIViewRepresentable {
 
         func textViewDidChange(_ v: UITextView) {
             let t = v.text ?? ""
+            recentlyTyped.append(lastText)
+            if recentlyTyped.count > 4 { recentlyTyped.removeFirst() }
+            recentlyTyped.removeAll { $0 == t }
             lastText = t
             // Send the text right away so SwiftUI never holds an older copy to write back.
             if parent.text != t { parent.text = t }
