@@ -3,6 +3,13 @@ import SwiftUI
 /// Manual mode with one video: the whole video is the clip, with no zoom.
 /// Opens straight into the editor so you can still trim, frame, caption and schedule.
 struct ManualVideoView: View {
+    /// Saves the video and its clip in Your footage, so leaving never loses it.
+    private func save() {
+        guard let analysis else { return }
+        ProjectStore.shared.save(id: projectID, assetID: assetID, useClaude: false, manual: true, video: url,
+                                 analysis: analysis, clips: [clip], note: nil)
+    }
+
     let url: URL
     let assetID: String?
 
@@ -12,6 +19,8 @@ struct ManualVideoView: View {
     @State private var status = "Opening the video…"
     @State private var progress: Double?
     @State private var failure: String?
+    /// This video's place in Your footage (saved as soon as it opens).
+    @State private var projectID = UUID()
 
     var body: some View {
         ZStack {  // a real container, so .task below runs once
@@ -33,6 +42,7 @@ struct ManualVideoView: View {
                 .padding()
             }
         }
+        .onChange(of: clip) { _, _ in save() }
         .navigationTitle("Manual")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -46,9 +56,9 @@ struct ManualVideoView: View {
                 whole.hashtags = DefaultHashtags.list
                 whole.framing = Framing(zoom: 1)   // no zoom: the whole picture
                 whole.fromClaude = false
-                whole.keep = true
                 clip = whole
                 analysis = a
+                save()
             } catch {
                 failure = error.localizedDescription
             }

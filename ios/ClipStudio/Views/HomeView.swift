@@ -273,7 +273,16 @@ struct HomeView: View {
             .background(Color.secondary.opacity(0.15))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(p.name) · \(timecode(p.duration))").font(.subheadline.weight(.semibold))
+                HStack(spacing: 6) {
+                    Text("\(p.name) · \(timecode(p.duration))").font(.subheadline.weight(.semibold))
+                    if p.isManual {
+                        Text("Manual")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .foregroundStyle(Theme.accent)
+                            .background(Theme.accent.opacity(0.15), in: Capsule())
+                    }
+                }
                 Text(summary(p)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -286,8 +295,7 @@ struct HomeView: View {
 
     private func summary(_ p: SavedProject) -> String {
         var parts = ["\(p.clipCount) clip\(p.clipCount == 1 ? "" : "s")"]
-        let waiting = max(0, p.keptCount - p.scheduledCount)
-        if waiting > 0 { parts.append("\(waiting) kept, not scheduled") }
+        if p.keptCount > 0 { parts.append("\(p.keptCount) starred") }
         if p.scheduledCount > 0 { parts.append("\(p.scheduledCount) scheduled") }
         return parts.joined(separator: " · ")
     }

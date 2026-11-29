@@ -34,7 +34,17 @@ final class ProjectModel: ObservableObject {
         self.saved = saved
     }
 
-    var canSave: Bool { assetID != nil }
+    /// Every video is saved: Photos videos are found again by their ID, others are copied.
+    var canSave: Bool { true }
+    var isManual: Bool { saved?.isManual ?? false }
+
+    /// Starred clips first (kept in order otherwise).
+    func sortStarredFirst() {
+        let sorted = clips.enumerated().sorted { a, b in
+            a.element.keep != b.element.keep ? a.element.keep : a.offset < b.offset
+        }.map(\.element)
+        if sorted.map(\.id) != clips.map(\.id) { clips = sorted }
+    }
 
     func start() async {
         guard analysis == nil else { return }
@@ -61,7 +71,15 @@ final class ProjectModel: ObservableObject {
         progress = 0
         do {
             let file: URL
-            if let url { file = url } else { file = try await SourceVideo.load(assetId: saved.assetID) }
+            if let url {
+                file = url
+            } else if let copy = ProjectStore.shared.videoFile(for: saved) {
+                file = copy
+            } else if !saved.assetID.isEmpty {
+                file = try await SourceVideo.load(assetId: saved.assetID)
+            } else {
+                throw APIError(code: "missing", message: "The video for these clips is no longer on this iPhone.")
+            }
             url = file
             if let a = ProjectStore.shared.analysis(for: saved, url: file) {
                 analysis = a
@@ -85,8 +103,9 @@ final class ProjectModel: ObservableObject {
 
     /// Saves the clips (and their keep / scheduled marks) so they're there next time.
     func persist() {
-        guard phase == .ready, let a = analysis, let assetID else { return }
-        ProjectStore.shared.save(id: projectID, assetID: assetID, useClaude: useClaude, analysis: a, clips: clips, note: note)
+        guard phase == .ready, let a = analysis else { return }
+        ProjectStore.shared.save(id: projectID, assetID: assetID, useClaude: useClaude, manual: isManual, video: url,
+                                 analysis: a, clips: clips, note: note)
     }
 
     func onDevice() {
@@ -146,6 +165,8 @@ struct ProjectView: View {
         .navigationTitle("Suggested clips")
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.start() }
+        .onAppear { model.sortStarredFirst() }
+        .onChange(of: model.phase) { _, p in if p == .ready { model.sortStarredFirst() } }
         .onChange(of: model.clips) { _, _ in model.persist() }
         .sheet(isPresented: $showBatch) {
             if let a = model.analysis { BatchScheduleSheet(model: model, analysis: a) }
@@ -175,11 +196,7 @@ struct ProjectView: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
                         if let note = model.note { Text(note).foregroundStyle(model.useClaude ? .orange : .secondary) }
-                        if model.canSave {
-                            Text("Saved in the Clips tab, so you can come back to these clips anytime.")
-                        } else {
-                            Text("This video didn't come from your photo library, so these clips can't be saved for later.")
-                        }
+                        Text("Saved in Your footage on the Clips tab, so you can come back to these clips anytime.")
                     }
                 }
                 Section("Tap a clip to watch, adjust and export it") {
@@ -196,12 +213,12 @@ struct ProjectView: View {
                     Button {
                         showBatch = true
                     } label: {
-                        Label(keptCount == 0 ? "Schedule kept clips" : "Schedule \(keptCount) kept clip\(keptCount == 1 ? "" : "s")…",
+                        Label(keptCount == 0 ? "Schedule starred clips" : "Schedule \(keptCount) starred clip\(keptCount == 1 ? "" : "s")…",
                               systemImage: "calendar.badge.plus")
                     }
                     .disabled(keptCount == 0)
                 } footer: {
-                    Text("Turn on \"Keep this clip\" in each clip you like, then schedule them all at once into your next open posting days.")
+                    Text("Star the clips you like (the ☆ at the top of each clip), then schedule them all at once into your next open posting days.")
                 }
                 Section {
                     Button {
@@ -231,8 +248,10 @@ struct ClipRow: View {
                 Spacer()
                 if clip.scheduledFor != nil {
                     Image(systemName: "calendar.badge.checkmark").foregroundStyle(Theme.accent)
-                } else if clip.keep {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
+                }
+                if clip.keep {
+                    Image(systemName: "star.fill").foregroundStyle(Theme.accent)
+                        .accessibilityLabel("Starred")
                 }
             }
             Text("\(timecode(clip.start))–\(timecode(clip.end)) · \(Int(clip.length.rounded()))s")

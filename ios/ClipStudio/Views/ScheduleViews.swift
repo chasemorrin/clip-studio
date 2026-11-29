@@ -124,7 +124,6 @@ struct ScheduleSheet: View {
                 }
             }
             clip.scheduledFor = when
-            clip.keep = true
             dismiss()
         } catch {
             self.error = error.localizedDescription

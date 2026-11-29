@@ -2,9 +2,10 @@ import Foundation
 import Photos
 import UIKit
 
-/// A video you've found clips in, saved so you can come back to its clips later.
+/// A video you've opened (Claude, On-device or Manual), saved so you can come back to its clips later.
 struct SavedProject: Codable, Identifiable, Hashable {
     let id: UUID
+    /// The Photos library ID, or "" for a video that came from somewhere else (shared from Photos).
     var assetID: String
     var useClaude: Bool
     var createdAt: Date
@@ -14,6 +15,12 @@ struct SavedProject: Codable, Identifiable, Hashable {
     var keptCount: Int
     var scheduledCount: Int
     var note: String?
+    /// Opened in Manual mode (the whole video as one clip).
+    var manual: Bool?
+    /// A copy of the video kept by the app, for videos it can't find again in Photos.
+    var localFile: String?
+
+    var isManual: Bool { manual ?? false }
 
     var name: String {
         (videoDate ?? createdAt).formatted(.dateTime.month(.abbreviated).day().year())
@@ -87,11 +94,22 @@ final class ProjectStore: ObservableObject {
     }
 
     func project(forAsset assetID: String) -> SavedProject? {
-        projects.first { $0.assetID == assetID }
+        guard !assetID.isEmpty else { return nil }
+        return projects.first { $0.assetID == assetID }
+    }
+
+    /// The app's own copy of the video, if it kept one.
+    func videoFile(for project: SavedProject) -> URL? {
+        guard let name = project.localFile else { return nil }
+        let url = folder.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     /// Saves a project's clips (and, the first time, its analysis and a thumbnail).
-    func save(id: UUID, assetID: String, useClaude: Bool, analysis: VideoAnalysis, clips: [ClipSuggestion], note: String?) {
+    /// A video that isn't in the Photos library (no `assetID`) is copied so it can be reopened.
+    func save(id: UUID, assetID: String?, useClaude: Bool, manual: Bool = false, video: URL? = nil,
+              analysis: VideoAnalysis, clips: [ClipSuggestion], note: String?) {
+        let assetID = assetID ?? ""
         let isNew = !projects.contains { $0.id == id }
         if isNew || !FileManager.default.fileExists(atPath: file(id, "analysis").path) {
             if let data = try? PropertyListEncoder().encode(CachedAnalysis(analysis)) {
@@ -105,8 +123,16 @@ final class ProjectStore: ObservableObject {
             try? data.write(to: file(id, "clips"), options: .atomic)
         }
         var p = projects.first { $0.id == id } ?? SavedProject(
-            id: id, assetID: assetID, useClaude: useClaude, createdAt: Date(), videoDate: Self.videoDate(assetID),
-            duration: analysis.duration, clipCount: 0, keptCount: 0, scheduledCount: 0, note: nil)
+            id: id, assetID: assetID, useClaude: useClaude, createdAt: Date(),
+            videoDate: assetID.isEmpty ? nil : Self.videoDate(assetID),
+            duration: analysis.duration, clipCount: 0, keptCount: 0, scheduledCount: 0, note: nil,
+            manual: manual ? true : nil)
+        if assetID.isEmpty, p.localFile == nil, let video {
+            let name = "\(id.uuidString).video.\(video.pathExtension.isEmpty ? "mov" : video.pathExtension)"
+            if (try? FileManager.default.copyItem(at: video, to: folder.appendingPathComponent(name))) != nil {
+                p.localFile = name
+            }
+        }
         p.clipCount = clips.count
         p.keptCount = clips.filter(\.keep).count
         p.scheduledCount = clips.filter { $0.scheduledFor != nil }.count
@@ -132,6 +158,9 @@ final class ProjectStore: ObservableObject {
 
     func delete(_ id: UUID) {
         for suffix in ["clips", "analysis", "jpg"] { try? FileManager.default.removeItem(at: file(id, suffix)) }
+        if let name = projects.first(where: { $0.id == id })?.localFile {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
         projects.removeAll { $0.id == id }
         writeIndex()
     }

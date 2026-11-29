@@ -183,7 +183,6 @@ struct ClipEditorView: View {
                 if onSaveToPost == nil {
                     CarouselEditor(items: Binding(get: { clip.carousel },
                                                   set: { clip.extras = $0.isEmpty ? nil : $0 }))
-                    Toggle("Keep this clip", isOn: $clip.keep)
                 } else {
                     Text("The caption, hashtags and titles are on the post's page.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -204,6 +203,20 @@ struct ClipEditorView: View {
         .navigationBarBackButtonHidden(savingToPost)
         .navigationTitle(clip.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !reEditing {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        clip.keep.toggle()
+                    } label: {
+                        Label(clip.keep ? "Starred" : "Star", systemImage: clip.keep ? "star.fill" : "star")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .tint(Theme.accent)
+                    .accessibilityHint("Starred clips go to the top of the list and can be scheduled together.")
+                }
+            }
+        }
         .onAppear { looper.load(url: analysis.url, start: clip.start, end: clip.end) }
         .onDisappear { looper.pause() }
         .onChange(of: clip.start) { _, _ in rangeChanged() }
@@ -418,7 +431,6 @@ struct ClipEditorView: View {
                                                    framing: framingBinding.wrappedValue) { p in
                 Task { @MainActor in renderProgress = p }
             }
-            clip.keep = true
         } catch {
             message = error.localizedDescription
         }
