@@ -19,6 +19,7 @@ struct ClipPlan: Codable, Hashable {
     var offsetY: Double?
     var textSeconds: Double?
     var textColor: String?
+    var textTop: Double?
 
     init(clip: ClipSuggestion, assetId: String) {
         self.assetId = assetId
@@ -34,6 +35,7 @@ struct ClipPlan: Codable, Hashable {
         offsetY = clip.framing?.offsetY
         textSeconds = clip.textSeconds
         textColor = clip.textColor
+        textTop = clip.textTop
     }
 
     /// The suggestion to put back in the editor.
@@ -43,6 +45,7 @@ struct ClipPlan: Codable, Hashable {
         if let zoom { c.framing = Framing(zoom: zoom, offsetX: offsetX ?? 0, offsetY: offsetY ?? 0) }
         c.textSeconds = textSeconds
         c.textColor = textColor
+        c.textTop = textTop
         c.keep = true
         return c
     }

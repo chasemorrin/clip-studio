@@ -33,10 +33,16 @@ struct FramedPreview: View {
     let text: String
     var textColor: UIColor = .white
     let showText: Bool
+    /// Where the text sits (output pixels from the top). When set, hold the text and drag to move it.
+    var textTop: Binding<Double>? = nil
     var onTap: () -> Void = {}
 
     @State private var pinchBase: Framing?
     @State private var dragBase: Framing?
+    @State private var textBase: Double?
+    @State private var movingText = false
+
+    private var top: Double { textTop?.wrappedValue ?? Double(ClipRenderer.textTop) }
 
     var body: some View {
         GeometryReader { geo in
@@ -49,14 +55,22 @@ struct FramedPreview: View {
                     .position(x: placed.midX * k, y: placed.midY * k)
                     .allowsHitTesting(false)
                 // The same text image the export uses, scaled down.
-                if showText, let image = ClipRenderer.textImage(text, color: textColor) {
+                if showText || movingText, let image = ClipRenderer.textImage(text, color: textColor) {
                     Image(uiImage: image)
                         .resizable()
                         .frame(width: image.size.width * k, height: image.size.height * k)
+                        .scaleEffect(movingText ? 1.06 : 1)
+                        .background {
+                            if movingText {
+                                RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .gesture(moveText(imageHeight: image.size.height, k: k), including: textTop == nil ? .none : .all)
                         .position(x: Framing.canvas.width / 2 * k,
-                                  y: (ClipRenderer.textTop - ClipRenderer.textPad + image.size.height / 2) * k)
-                        .allowsHitTesting(false)
+                                  y: (CGFloat(top) - ClipRenderer.textPad + image.size.height / 2) * k)
                         .transition(.opacity)
+                        .animation(.easeOut(duration: 0.15), value: movingText)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -89,5 +103,27 @@ struct FramedPreview: View {
             .animation(.easeInOut(duration: 0.25), value: showText)
         }
         .aspectRatio(9 / 16, contentMode: .fit)
+    }
+
+    /// Hold the text, then drag it up or down.
+    private func moveText(imageHeight: CGFloat, k: CGFloat) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.3)
+            .onEnded { _ in
+                movingText = true
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                guard case .second(true, let drag?) = value, let textTop else { return }
+                let base = textBase ?? textTop.wrappedValue
+                if textBase == nil { textBase = base }
+                let lowest = Double(Framing.canvas.height - imageHeight + ClipRenderer.textPad - 40)
+                let highest = Double(ClipRenderer.textPad + 40)
+                textTop.wrappedValue = min(max(base + Double(drag.translation.height / k), highest), lowest)
+            }
+            .onEnded { _ in
+                textBase = nil
+                movingText = false
+            }
     }
 }

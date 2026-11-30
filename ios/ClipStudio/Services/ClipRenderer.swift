@@ -64,6 +64,7 @@ enum ClipRenderer {
 
     static func render(source: URL, start: Double, end: Double, text: String, framing: Framing?,
                        textSeconds: Double = ClipRenderer.textSeconds, textColor: UIColor = .white,
+                       textTop: Double = Double(ClipRenderer.textTop),
                        progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         let asset = AVURLAsset(url: source)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else { throw RenderError.cantRead }
@@ -107,7 +108,8 @@ enum ClipRenderer {
         video.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            video.animationTool = overlay(trimmed, seconds: min(max(textSeconds, 1), end - start), color: textColor)
+            video.animationTool = overlay(trimmed, seconds: min(max(textSeconds, 1), end - start), color: textColor,
+                                          top: CGFloat(textTop))
         }
 
         // Short fades so the clip doesn't start or stop with a click.
@@ -237,11 +239,12 @@ enum ClipRenderer {
     static func render(clip: ClipSuggestion, analysis: VideoAnalysis, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         try await render(source: analysis.url, start: clip.start, end: clip.end, text: clip.onScreenText,
                          framing: clip.framing ?? Framing.automatic(for: analysis.sourceSize),
-                         textSeconds: clip.textDuration, textColor: clip.textColorChoice.uiColor, progress: progress)
+                         textSeconds: clip.textDuration, textColor: clip.textColorChoice.uiColor,
+                         textTop: clip.textTopValue, progress: progress)
     }
 
     /// Small text near the top, over the first few seconds, fading in and out.
-    private static func overlay(_ text: String, seconds: Double, color: UIColor) -> AVVideoCompositionCoreAnimationTool {
+    private static func overlay(_ text: String, seconds: Double, color: UIColor, top: CGFloat) -> AVVideoCompositionCoreAnimationTool {
         let size = renderSize
         let parent = CALayer()
         parent.frame = CGRect(origin: .zero, size: size)
@@ -254,7 +257,7 @@ enum ClipRenderer {
         if let image = textImage(text, color: color) {
             label.contents = image.cgImage
             label.frame = CGRect(x: (size.width - image.size.width) / 2,
-                                 y: size.height - (textTop - textPad) - image.size.height,
+                                 y: size.height - (top - textPad) - image.size.height,
                                  width: image.size.width, height: image.size.height)
         }
         label.opacity = 0

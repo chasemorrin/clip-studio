@@ -118,7 +118,9 @@ struct ClipEditorView: View {
                 }
 
                 FramedPreview(player: looper.player, source: analysis.sourceSize, framing: framingBinding,
-                              text: clip.onScreenText, textColor: clip.textColorChoice.uiColor, showText: showsTextNow, onTap: { looper.togglePlay() })
+                              text: clip.onScreenText, textColor: clip.textColorChoice.uiColor, showText: showsTextNow,
+                              textTop: Binding(get: { clip.textTopValue },
+                                               set: { clip.textTop = $0; output = nil; saved = false }), onTap: { looper.togglePlay() })
                     .frame(maxHeight: 460)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -176,16 +178,26 @@ struct ClipEditorView: View {
                     HStack {
                         Text("On-screen text").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                         Spacer()
-                        textColorMenu
+                        TextColorMenu(color: clip.textColorChoice) { c in
+                            clip.textColor = c == .white ? nil : c.rawValue; output = nil; saved = false
+                        }
+                        .equatable()
                     }
                     TextField("Leave empty for no text", text: $clip.onScreenText)
                         .textFieldStyle(.roundedBorder)
                     HStack(spacing: 4) {
-                        Text(clip.textSeconds == 0 ? "Shows near the top for" : "Shows near the top for the first")
-                        textSecondsMenu
+                        Text(clip.textSeconds == 0 ? "Shows for" : "Shows for the first")
+                        TextSecondsMenu(seconds: clip.textSeconds) { s in
+                            clip.textSeconds = s; output = nil; saved = false
+                        }
+                        .equatable()
                         Text(".")
                     }
                     .font(.caption).foregroundStyle(.secondary)
+                    if !clip.onScreenText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Text("To move it, hold the text in the preview and drag it up or down.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
 
                 if !reEditing {
@@ -310,56 +322,8 @@ struct ClipEditorView: View {
         return t >= 0.3 && t <= clip.textDuration
     }
 
-    /// The yellow "6 seconds" in "Shows near the top for the first 6 seconds": tap to change it.
-    private var textSecondsMenu: some View {
-        Menu {
-            Picker("How long", selection: Binding(
-                get: { clip.textSeconds ?? ClipRenderer.textSeconds },
-                set: { clip.textSeconds = $0 == ClipRenderer.textSeconds ? nil : $0; output = nil; saved = false }
-            )) {
-                ForEach([3.0, 4, 5, 6, 8, 10, 15], id: \.self) { s in
-                    Text("\(Int(s)) seconds").tag(s)
-                }
-                Text("The whole clip").tag(0.0)
-            }
-        } label: {
-            Text(clip.textSeconds == 0 ? "the whole clip" : "\(Int(clip.textSeconds ?? ClipRenderer.textSeconds)) seconds")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(Theme.accent)
-        }
-        .accessibilityLabel("How long the text shows")
-    }
-
-    /// The little color button next to "On-screen text".
-    private var textColorMenu: some View {
-        Menu {
-            Picker("Text color", selection: Binding(
-                get: { clip.textColorChoice },
-                set: { clip.textColor = $0 == .white ? nil : $0.rawValue; output = nil; saved = false }
-            )) {
-                ForEach(TextColorChoice.allCases) { c in
-                    Label {
-                        Text(c.name)
-                    } icon: {
-                        Image(uiImage: Self.swatch(c.uiColor))
-                    }
-                    .tag(c)
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(Color(clip.textColorChoice.uiColor))
-                    .frame(width: 16, height: 16)
-                    .overlay(Circle().stroke(.secondary.opacity(0.6), lineWidth: 1))
-                Text("Color").font(.footnote)
-            }
-        }
-        .accessibilityLabel("Text color, \(clip.textColorChoice.name)")
-    }
-
     /// A colored dot as an image, so menus show the real color instead of the app's tint.
-    private static func swatch(_ color: UIColor) -> UIImage {
+    static func swatch(_ color: UIColor) -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { ctx in
             color.setFill()
             UIColor.gray.setStroke()
@@ -504,7 +468,8 @@ struct ClipEditorView: View {
             output = try await ClipRenderer.render(source: analysis.url, start: clip.start, end: clip.end, text: clip.onScreenText,
                                                    framing: framingBinding.wrappedValue,
                                                    textSeconds: clip.textDuration,
-                                                   textColor: clip.textColorChoice.uiColor) { p in
+                                                   textColor: clip.textColorChoice.uiColor,
+                                                   textTop: clip.textTopValue) { p in
                 Task { @MainActor in renderProgress = p }
             }
         } catch {
@@ -643,5 +608,65 @@ struct WaveformStrip: View {
 
     private var accessibilityText: String {
         "Waveform from \(timecode(start)) to \(timecode(end)). Small ticks mark phrase breaths. Touch to move the playhead."
+    }
+}
+
+/// The yellow "6 seconds": tap to change how long the text shows. Kept apart from the editor
+/// (and only redrawn when the value changes) so its menu stays open while the clip plays.
+struct TextSecondsMenu: View, Equatable {
+    let seconds: Double?
+    let set: (Double?) -> Void
+
+    static func == (a: Self, b: Self) -> Bool { a.seconds == b.seconds }
+
+    var body: some View {
+        Menu {
+            Picker("How long", selection: Binding(
+                get: { seconds ?? ClipRenderer.textSeconds },
+                set: { set($0 == ClipRenderer.textSeconds ? nil : $0) }
+            )) {
+                ForEach([3.0, 4, 5, 6, 8, 10, 15], id: \.self) { s in
+                    Text("\(Int(s)) seconds").tag(s)
+                }
+                Text("The whole clip").tag(0.0)
+            }
+        } label: {
+            Text(seconds == 0 ? "the whole clip" : "\(Int(seconds ?? ClipRenderer.textSeconds)) seconds")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+        }
+        .accessibilityLabel("How long the text shows")
+    }
+}
+
+/// The little color button next to "On-screen text". Like the seconds menu, it stays open while the clip plays.
+struct TextColorMenu: View, Equatable {
+    let color: TextColorChoice
+    let set: (TextColorChoice) -> Void
+
+    static func == (a: Self, b: Self) -> Bool { a.color == b.color }
+
+    var body: some View {
+        Menu {
+            Picker("Text color", selection: Binding(get: { color }, set: { set($0) })) {
+                ForEach(TextColorChoice.allCases) { c in
+                    Label {
+                        Text(c.name)
+                    } icon: {
+                        Image(uiImage: ClipEditorView.swatch(c.uiColor))
+                    }
+                    .tag(c)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Color(color.uiColor))
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().stroke(.secondary.opacity(0.6), lineWidth: 1))
+                Text("Color").font(.footnote)
+            }
+        }
+        .accessibilityLabel("Text color, \(color.name)")
     }
 }

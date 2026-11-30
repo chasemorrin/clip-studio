@@ -28,6 +28,9 @@ struct ClipSuggestion: Identifiable, Hashable {
     var textSeconds: Double? = nil
     /// The on-screen text's color (nil = white).
     var textColor: String? = nil
+    /// Where the text sits, in output pixels from the top (nil = the usual spot near the top).
+    var textTop: Double? = nil
+    var textTopValue: Double { textTop ?? Double(ClipRenderer.textTop) }
 
     /// Seconds the text is shown in this clip.
     var textDuration: Double {
@@ -63,7 +66,7 @@ enum TextColorChoice: String, CaseIterable, Identifiable {
 /// (renderedURL) lives in a temporary folder, so it isn't saved; it's made again when needed.
 extension ClipSuggestion: Codable {
     enum CodingKeys: String, CodingKey {
-        case id, start, end, title, why, onScreenText, caption, hashtags, keep, fromClaude, framing, scheduledFor, youtubeTitle, youtubeHashtags, extras, textSeconds, textColor
+        case id, start, end, title, why, onScreenText, caption, hashtags, keep, fromClaude, framing, scheduledFor, youtubeTitle, youtubeHashtags, extras, textSeconds, textColor, textTop
     }
 }
 

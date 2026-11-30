@@ -178,14 +178,19 @@ extension View {
 private struct JobBannerHost: ViewModifier {
     @ObservedObject private var center = JobCenter.shared
     @State private var shown = false
+    /// The job on the bar; kept after the work finishes so the bar can slide away showing it.
+    @State private var lastJob: JobCenter.Job?
 
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
-            if shown {
-                JobBanner()
+            if shown, let job = center.current ?? lastJob {
+                JobBanner(job: job)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             content
+        }
+        .onChange(of: center.current, initial: true) { _, job in
+            if let job { lastJob = job }
         }
         .onChange(of: center.current != nil, initial: true) { _, has in
             Task { @MainActor in
@@ -202,13 +207,12 @@ private struct JobBannerHost: ViewModifier {
 
 /// The thin bar pinned to the top of every tab while something is saving.
 struct JobBanner: View {
+    let job: JobCenter.Job
     @ObservedObject private var center = JobCenter.shared
 
     var body: some View {
-        if let job = center.current {
-            bar(job)
-                .animation(.easeInOut(duration: 0.2), value: job.state)
-        }
+        bar(job)
+            .animation(.easeInOut(duration: 0.2), value: job.state)
     }
 
     private func bar(_ job: JobCenter.Job) -> some View {
