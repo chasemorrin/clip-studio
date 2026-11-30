@@ -24,13 +24,45 @@ struct ClipSuggestion: Identifiable, Hashable {
     /// Photos or videos added after the clip to make a carousel (optional so older saved clips still load).
     var extras: [ExtraMedia]? = nil
     var carousel: [ExtraMedia] { extras ?? [] }
+    /// How long the on-screen text stays up (nil = the usual 6 seconds, 0 = the whole clip).
+    var textSeconds: Double? = nil
+    /// The on-screen text's color (nil = white).
+    var textColor: String? = nil
+
+    /// Seconds the text is shown in this clip.
+    var textDuration: Double {
+        let s = textSeconds ?? ClipRenderer.textSeconds
+        return s <= 0 ? length : min(s, length)
+    }
+    var textColorChoice: TextColorChoice { TextColorChoice(rawValue: textColor ?? "") ?? .white }
+}
+
+/// Colors for the on-screen text (all read well with its dark shadow).
+enum TextColorChoice: String, CaseIterable, Identifiable {
+    case white, gold, yellow, orange, red, pink, purple, blue, green
+
+    var id: String { rawValue }
+    var name: String { rawValue.capitalized }
+    var uiColor: UIColor {
+        switch self {
+        case .white: return .white
+        case .gold: return UIColor(red: 0.85, green: 0.68, blue: 0.32, alpha: 1)
+        case .yellow: return UIColor(red: 1.0, green: 0.86, blue: 0.2, alpha: 1)
+        case .orange: return UIColor(red: 1.0, green: 0.58, blue: 0.2, alpha: 1)
+        case .red: return UIColor(red: 1.0, green: 0.32, blue: 0.3, alpha: 1)
+        case .pink: return UIColor(red: 1.0, green: 0.5, blue: 0.72, alpha: 1)
+        case .purple: return UIColor(red: 0.72, green: 0.55, blue: 1.0, alpha: 1)
+        case .blue: return UIColor(red: 0.4, green: 0.72, blue: 1.0, alpha: 1)
+        case .green: return UIColor(red: 0.45, green: 0.88, blue: 0.5, alpha: 1)
+        }
+    }
 }
 
 /// Saved with the project so its clips come back after leaving the screen. The exported file
 /// (renderedURL) lives in a temporary folder, so it isn't saved; it's made again when needed.
 extension ClipSuggestion: Codable {
     enum CodingKeys: String, CodingKey {
-        case id, start, end, title, why, onScreenText, caption, hashtags, keep, fromClaude, framing, scheduledFor, youtubeTitle, youtubeHashtags, extras
+        case id, start, end, title, why, onScreenText, caption, hashtags, keep, fromClaude, framing, scheduledFor, youtubeTitle, youtubeHashtags, extras, textSeconds, textColor
     }
 }
 

@@ -115,7 +115,7 @@ struct ClipEditorView: View {
                 }
 
                 FramedPreview(player: looper.player, source: analysis.sourceSize, framing: framingBinding,
-                              text: clip.onScreenText, showText: showsTextNow, onTap: { looper.togglePlay() })
+                              text: clip.onScreenText, textColor: clip.textColorChoice.uiColor, showText: showsTextNow, onTap: { looper.togglePlay() })
                     .frame(maxHeight: 460)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -170,10 +170,19 @@ struct ClipEditorView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("On-screen text").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    HStack {
+                        Text("On-screen text").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        Spacer()
+                        textColorMenu
+                    }
                     TextField("Leave empty for no text", text: $clip.onScreenText)
                         .textFieldStyle(.roundedBorder)
-                    Text("Shows near the top for the first \(Int(ClipRenderer.textSeconds)) seconds.").font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Text(clip.textSeconds == 0 ? "Shows near the top for" : "Shows near the top for the first")
+                        textSecondsMenu
+                        Text(".")
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 }
 
                 if !reEditing {
@@ -299,7 +308,71 @@ struct ClipEditorView: View {
 
     private var showsTextNow: Bool {
         let t = looper.currentTime - clip.start
-        return t >= 0.3 && t <= ClipRenderer.textSeconds
+        return t >= 0.3 && t <= clip.textDuration
+    }
+
+    /// The yellow "6 seconds" in "Shows near the top for the first 6 seconds": tap to change it.
+    private var textSecondsMenu: some View {
+        Menu {
+            Picker("How long", selection: Binding(
+                get: { clip.textSeconds ?? ClipRenderer.textSeconds },
+                set: { clip.textSeconds = $0 == ClipRenderer.textSeconds ? nil : $0; output = nil; saved = false }
+            )) {
+                ForEach([3.0, 4, 5, 6, 8, 10, 15], id: \.self) { s in
+                    Text("\(Int(s)) seconds").tag(s)
+                }
+                Text("The whole clip").tag(0.0)
+            }
+        } label: {
+            HStack(spacing: 2) {
+                Text(clip.textSeconds == 0 ? "the whole clip" : "\(Int(clip.textSeconds ?? ClipRenderer.textSeconds)) seconds")
+                    .underline()
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.accent)
+        }
+        .accessibilityLabel("How long the text shows")
+    }
+
+    /// The little color button next to "On-screen text".
+    private var textColorMenu: some View {
+        Menu {
+            Picker("Text color", selection: Binding(
+                get: { clip.textColorChoice },
+                set: { clip.textColor = $0 == .white ? nil : $0.rawValue; output = nil; saved = false }
+            )) {
+                ForEach(TextColorChoice.allCases) { c in
+                    Label {
+                        Text(c.name)
+                    } icon: {
+                        Image(uiImage: Self.swatch(c.uiColor))
+                    }
+                    .tag(c)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Color(clip.textColorChoice.uiColor))
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().stroke(.secondary.opacity(0.6), lineWidth: 1))
+                Text("Color").font(.footnote)
+            }
+        }
+        .accessibilityLabel("Text color, \(clip.textColorChoice.name)")
+    }
+
+    /// A colored dot as an image, so menus show the real color instead of the app's tint.
+    private static func swatch(_ color: UIColor) -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { ctx in
+            color.setFill()
+            UIColor.gray.setStroke()
+            let path = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 16, height: 16))
+            path.fill()
+            path.lineWidth = 1
+            path.stroke()
+        }.withRenderingMode(.alwaysOriginal)
     }
 
     private var framingControls: some View {
@@ -428,7 +501,9 @@ struct ClipEditorView: View {
         defer { rendering = false }
         do {
             output = try await ClipRenderer.render(source: analysis.url, start: clip.start, end: clip.end, text: clip.onScreenText,
-                                                   framing: framingBinding.wrappedValue) { p in
+                                                   framing: framingBinding.wrappedValue,
+                                                   textSeconds: clip.textDuration,
+                                                   textColor: clip.textColorChoice.uiColor) { p in
                 Task { @MainActor in renderProgress = p }
             }
         } catch {

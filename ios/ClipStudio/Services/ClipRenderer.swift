@@ -19,10 +19,11 @@ enum ClipRenderer {
     /// The on-screen text drawn as an image in output pixels: wrapped to the frame's width and, if it would
     /// take more than three lines, made a little smaller until it fits. The editor preview shows this same
     /// image, so what you see is what's exported.
-    static func textImage(_ text: String) -> UIImage? {
+    static func textImage(_ text: String, color: UIColor = .white) -> UIImage? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let cached = textCache.object(forKey: trimmed as NSString) { return cached }
+        let key = "\(color.description)|\(trimmed)" as NSString
+        if let cached = textCache.object(forKey: key) { return cached }
         let para = NSMutableParagraphStyle()
         para.alignment = .center
         para.lineBreakMode = .byWordWrapping
@@ -36,7 +37,7 @@ enum ClipRenderer {
         while true {
             let font = UIFont.systemFont(ofSize: size, weight: .semibold)
             attributed = NSAttributedString(string: trimmed, attributes: [
-                .font: font, .foregroundColor: UIColor.white, .paragraphStyle: para, .shadow: shadow,
+                .font: font, .foregroundColor: color, .paragraphStyle: para, .shadow: shadow,
             ])
             bounds = attributed.boundingRect(with: CGSize(width: textMaxWidth, height: .greatestFiniteMagnitude),
                                              options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
@@ -51,7 +52,7 @@ enum ClipRenderer {
             attributed.draw(with: CGRect(x: textPad, y: textPad, width: textMaxWidth, height: ceil(bounds.height) + 2),
                             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
-        textCache.setObject(image, forKey: trimmed as NSString)
+        textCache.setObject(image, forKey: key)
         return image
     }
 
@@ -66,6 +67,7 @@ enum ClipRenderer {
     }
 
     static func render(source: URL, start: Double, end: Double, text: String, framing: Framing?,
+                       textSeconds: Double = ClipRenderer.textSeconds, textColor: UIColor = .white,
                        progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         let asset = AVURLAsset(url: source)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else { throw RenderError.cantRead }
@@ -108,7 +110,9 @@ enum ClipRenderer {
         video.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         video.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { video.animationTool = overlay(trimmed) }
+        if !trimmed.isEmpty {
+            video.animationTool = overlay(trimmed, seconds: min(max(textSeconds, 1), end - start), color: textColor)
+        }
 
         // Short fades so the clip doesn't start or stop with a click.
         var mix: AVMutableAudioMix?
@@ -236,11 +240,12 @@ enum ClipRenderer {
     /// Renders a suggestion with its trim, text and framing.
     static func render(clip: ClipSuggestion, analysis: VideoAnalysis, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         try await render(source: analysis.url, start: clip.start, end: clip.end, text: clip.onScreenText,
-                         framing: clip.framing ?? Framing.automatic(for: analysis.sourceSize), progress: progress)
+                         framing: clip.framing ?? Framing.automatic(for: analysis.sourceSize),
+                         textSeconds: clip.textDuration, textColor: clip.textColorChoice.uiColor, progress: progress)
     }
 
     /// Small text near the top, over the first few seconds, fading in and out.
-    private static func overlay(_ text: String) -> AVVideoCompositionCoreAnimationTool {
+    private static func overlay(_ text: String, seconds: Double, color: UIColor) -> AVVideoCompositionCoreAnimationTool {
         let size = renderSize
         let parent = CALayer()
         parent.frame = CGRect(origin: .zero, size: size)
@@ -250,7 +255,7 @@ enum ClipRenderer {
 
         // The text as a picture (wrapped and sized to fit). Video layers count y from the bottom.
         let label = CALayer()
-        if let image = textImage(text) {
+        if let image = textImage(text, color: color) {
             label.contents = image.cgImage
             label.frame = CGRect(x: (size.width - image.size.width) / 2,
                                  y: size.height - (textTop - textPad) - image.size.height,
@@ -259,7 +264,7 @@ enum ClipRenderer {
         label.opacity = 0
 
         // 0.3s wait, 0.5s fade in, hold, 0.5s fade out.
-        let total = textSeconds
+        let total = max(seconds, 1.5)
         let fade = CAKeyframeAnimation(keyPath: "opacity")
         fade.values = [0, 0, 1, 1, 0]
         fade.keyTimes = [0, NSNumber(value: 0.3 / total), NSNumber(value: 0.8 / total), NSNumber(value: (total - 0.5) / total), 1]

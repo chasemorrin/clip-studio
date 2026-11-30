@@ -31,6 +31,7 @@ struct FramedPreview: View {
     let source: CGSize
     @Binding var framing: Framing
     let text: String
+    var textColor: UIColor = .white
     let showText: Bool
     var onTap: () -> Void = {}
 
@@ -48,7 +49,7 @@ struct FramedPreview: View {
                     .position(x: placed.midX * k, y: placed.midY * k)
                     .allowsHitTesting(false)
                 // The same text image the export uses, scaled down.
-                if showText, let image = ClipRenderer.textImage(text) {
+                if showText, let image = ClipRenderer.textImage(text, color: textColor) {
                     Image(uiImage: image)
                         .resizable()
                         .frame(width: image.size.width * k, height: image.size.height * k)
