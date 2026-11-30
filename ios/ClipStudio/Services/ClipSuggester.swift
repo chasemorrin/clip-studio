@@ -37,15 +37,16 @@ struct ClipSuggestion: Identifiable, Hashable {
     var textColorChoice: TextColorChoice { TextColorChoice(rawValue: textColor ?? "") ?? .white }
 }
 
-/// Colors for the on-screen text (all read well with its dark shadow).
+/// Colors for the on-screen text.
 enum TextColorChoice: String, CaseIterable, Identifiable {
-    case white, gold, yellow, orange, red, pink, purple, blue, green
+    case white, black, gold, yellow, orange, red, pink, purple, blue, green
 
     var id: String { rawValue }
     var name: String { rawValue.capitalized }
     var uiColor: UIColor {
         switch self {
         case .white: return .white
+        case .black: return .black
         case .gold: return UIColor(red: 0.85, green: 0.68, blue: 0.32, alpha: 1)
         case .yellow: return UIColor(red: 1.0, green: 0.86, blue: 0.2, alpha: 1)
         case .orange: return UIColor(red: 1.0, green: 0.58, blue: 0.2, alpha: 1)

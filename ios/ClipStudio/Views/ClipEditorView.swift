@@ -324,11 +324,7 @@ struct ClipEditorView: View {
                 Text("The whole clip").tag(0.0)
             }
         } label: {
-            HStack(spacing: 2) {
-                Text(clip.textSeconds == 0 ? "the whole clip" : "\(Int(clip.textSeconds ?? ClipRenderer.textSeconds)) seconds")
-                    .underline()
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-            }
+            Text(clip.textSeconds == 0 ? "the whole clip" : "\(Int(clip.textSeconds ?? ClipRenderer.textSeconds)) seconds")
             .font(.caption.weight(.semibold))
             .foregroundStyle(Theme.accent)
         }

@@ -27,17 +27,13 @@ enum ClipRenderer {
         let para = NSMutableParagraphStyle()
         para.alignment = .center
         para.lineBreakMode = .byWordWrapping
-        let shadow = NSShadow()
-        shadow.shadowColor = UIColor.black.withAlphaComponent(0.6)
-        shadow.shadowBlurRadius = 16
-        shadow.shadowOffset = CGSize(width: 0, height: 3)
         var size = textSize
         var attributed = NSAttributedString()
         var bounds = CGRect.zero
         while true {
             let font = UIFont.systemFont(ofSize: size, weight: .semibold)
             attributed = NSAttributedString(string: trimmed, attributes: [
-                .font: font, .foregroundColor: color, .paragraphStyle: para, .shadow: shadow,
+                .font: font, .foregroundColor: color, .paragraphStyle: para,
             ])
             bounds = attributed.boundingRect(with: CGSize(width: textMaxWidth, height: .greatestFiniteMagnitude),
                                              options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
