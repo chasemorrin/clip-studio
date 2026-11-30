@@ -37,6 +37,9 @@ struct MonthCalendarView: View {
             selectedDayList
                 .frame(maxHeight: .infinity, alignment: .top)
         }
+        // A day picked from outside (just scheduled a post): show its month.
+        .onAppear { showMonth(of: selectedDay) }
+        .onChange(of: selectedDay) { _, day in showMonth(of: day) }
         .alert("Can't move that post", isPresented: Binding(get: { moveError != nil }, set: { if !$0 { moveError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -266,6 +269,12 @@ struct MonthCalendarView: View {
     }
 
     // MARK: Actions
+
+    private func showMonth(of day: Date?) {
+        guard let day, !cal.isDate(day, equalTo: month, toGranularity: .month),
+              let start = cal.dateInterval(of: .month, for: day)?.start else { return }
+        month = start
+    }
 
     private func shiftMonth(_ by: Int) {
         guard let m = cal.date(byAdding: .month, value: by, to: month) else { return }

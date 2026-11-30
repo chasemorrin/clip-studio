@@ -96,6 +96,7 @@ struct ScheduleSheet: View {
         JobCenter.shared.add(snapshot.title, clipID: snapshot.id, work: work)
         clip.scheduledFor = when
         dismiss()
+        CalendarLink.shared.show(now == nil ? when : Date())
     }
 }
 
@@ -525,6 +526,8 @@ struct BatchScheduleSheet: View {
                                                              youtubeTitle: ytTitle))
             model.clips[i].scheduledFor = when
         }
+        let first = pending.compactMap { times[$0.id] }.min()
         dismiss()
+        if let first { CalendarLink.shared.show(first) }
     }
 }

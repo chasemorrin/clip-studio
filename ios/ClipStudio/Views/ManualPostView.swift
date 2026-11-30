@@ -244,5 +244,6 @@ struct ManualPostView: View {
             return try await PostJobs.finish(memo.postID!, posts: posts, when: when, now: now, pushBack: pushBack, report: report)
         }
         finished = "Saving in the background. Watch the bar at the top; you can keep using the app."
+        CalendarLink.shared.show(now == nil ? when : Date())
     }
 }

@@ -169,7 +169,7 @@ struct ProjectView: View {
         .onChange(of: model.phase) { _, p in if p == .ready { model.sortStarredFirst() } }
         .onChange(of: model.clips) { _, _ in model.persist() }
         .sheet(isPresented: $showBatch) {
-            if let a = model.analysis { BatchScheduleSheet(model: model, analysis: a) }
+            if let a = model.analysis { BatchScheduleSheet(model: model, analysis: a).withJobBanner() }
         }
     }
 

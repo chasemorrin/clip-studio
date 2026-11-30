@@ -55,8 +55,8 @@ struct IdeasView: View {
             .toolbar(.hidden, for: .navigationBar)
             .refreshable { await posts.refresh() }
             .task { await posts.refresh() }
-            .sheet(isPresented: $adding) { NewIdeaSheet() }
-            .sheet(item: $open) { idea in IdeaDetailView(idea: idea) }
+            .sheet(isPresented: $adding) { NewIdeaSheet().withJobBanner() }
+            .sheet(item: $open) { idea in IdeaDetailView(idea: idea).withJobBanner() }
         }
     }
 

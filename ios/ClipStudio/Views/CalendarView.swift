@@ -6,6 +6,15 @@ import SwiftUI
 struct CalendarView: View {
     @EnvironmentObject var posts: PostsStore
     @EnvironmentObject var session: SessionStore
+    @ObservedObject private var calendarLink = CalendarLink.shared
+
+    private func openLinkedDay() {
+        guard let day = calendarLink.showDay else { return }
+        editing = nil
+        mode = .month
+        selectedDay = Calendar.current.startOfDay(for: day)
+        calendarLink.showDay = nil
+    }
     @State private var editing: Post?
     @State private var swapTarget: String?
     @State private var swapError: String?
@@ -85,7 +94,7 @@ struct CalendarView: View {
             }
             .navigationTitle("Calendar")
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(item: $newIdeaDay) { d in NewIdeaSheet(day: d.day) }
+            .sheet(item: $newIdeaDay) { d in NewIdeaSheet(day: d.day).withJobBanner() }
             .task {
                 // Keep statuses fresh while this screen is open: every few seconds while
                 // something is posting (or about to), otherwise every 30 seconds.
@@ -95,8 +104,14 @@ struct CalendarView: View {
                 }
             }
             .sheet(item: $editing) { post in
-                if post.isIdea { IdeaDetailView(idea: post) } else { PostEditSheet(post: post) }
+                Group {
+                    if post.isIdea { IdeaDetailView(idea: post) } else { PostEditSheet(post: post) }
+                }
+                .withJobBanner()
             }
+            // Just scheduled something: show its day in Month view.
+            .onAppear { openLinkedDay() }
+            .onChange(of: calendarLink.showDay) { _, _ in openLinkedDay() }
         }
     }
 
@@ -454,21 +469,21 @@ struct PostEditSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        Task {
-                            saving = true
-                            defer { saving = false }
-                            do {
-                                let push = pushBack && movedDay
-                                try await posts.update(current, title: title, publishAt: when, caption: caption, autoPost: autoPost,
-                                                       youtube: session.youtubeChannel != nil ? youtube : nil,
-                                                       youtubeTitle: youtube ? fullYouTubeTitle : nil,
-                                                       youtubeDescription: youtubeDescription)
-                                await posts.pushBackAfterScheduling(push, day: when, newID: post.id)
-                                dismiss()
-                            } catch {
-                                self.error = error.localizedDescription
-                            }
+                        // Saves in the background (the bar at the top shows it) and closes right away.
+                        let push = pushBack && movedDay
+                        let target = current, posts = self.posts, when = self.when
+                        let title = self.title, caption = self.caption, autoPost = self.autoPost
+                        let yt: Bool? = session.youtubeChannel != nil ? youtube : nil
+                        let ytTitle = youtube ? fullYouTubeTitle : nil
+                        let ytDescription = youtubeDescription
+                        JobCenter.shared.add(title.isEmpty ? "Post" : title) { report in
+                            report("Saving changes…", nil)
+                            try await posts.update(target, title: title, publishAt: when, caption: caption, autoPost: autoPost,
+                                                   youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription)
+                            await posts.pushBackAfterScheduling(push, day: when, newID: target.id)
+                            return "Saved"
                         }
+                        dismiss()
                     }
                     .disabled(saving)
                 }

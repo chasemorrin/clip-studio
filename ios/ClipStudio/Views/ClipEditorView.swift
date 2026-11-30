@@ -83,6 +83,7 @@ struct ClipEditorView: View {
 
     @StateObject private var looper = LoopingPlayer()
     @ObservedObject private var jobs = JobCenter.shared
+    @Environment(\.dismiss) private var dismiss
     @State private var savedToPost = false
     @State private var rendering = false
     @State private var renderProgress = 0.0
@@ -227,7 +228,7 @@ struct ClipEditorView: View {
         .onChange(of: clip.start) { _, _ in rangeChanged() }
         .onChange(of: clip.end) { _, _ in rangeChanged() }
         .onChange(of: clip.onScreenText) { _, _ in output = nil; saved = false }
-        .sheet(isPresented: $showSchedule) { ScheduleSheet(clip: $clip, analysis: analysis) }
+        .sheet(isPresented: $showSchedule) { ScheduleSheet(clip: $clip, analysis: analysis).withJobBanner() }
     }
 
     /// Editing a clip that's already a post: only the video itself (length, text, framing) changes here.
@@ -488,6 +489,7 @@ struct ClipEditorView: View {
         }
         savedToPost = true
         message = "Saving in the background. Watch the bar at the top; you can keep using the app."
+        dismiss()  // back to the post's page
     }
 
     private func render() async {

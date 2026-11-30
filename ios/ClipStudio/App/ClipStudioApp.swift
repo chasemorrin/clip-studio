@@ -42,6 +42,7 @@ struct MainTabs: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab = 0
     @ObservedObject private var ideaLink = IdeaLink.shared
+    @ObservedObject private var calendarLink = CalendarLink.shared
 
     var body: some View {
         TabView(selection: $tab) {
@@ -63,8 +64,9 @@ struct MainTabs: View {
             if open { tab = 0; ideaLink.openClips = false }
         }
         // Tapping the home-screen widget opens the Calendar.
-        // Clips saving in the background: a bar pinned to the top of every tab.
-        .safeAreaInset(edge: .top, spacing: 0) { JobBanner() }
+        // Clips saving in the background: a bar above every tab that pushes the screen down.
+        .withJobBanner()
+        .onChange(of: calendarLink.showDay) { _, day in if day != nil { tab = 1 } }
         .onOpenURL { url in
             if url.scheme == "clipstudio", url.host() == "calendar" { tab = 1 }
             // Shared from Photos: the Clips tab picks it up.

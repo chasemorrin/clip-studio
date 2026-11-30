@@ -152,6 +152,25 @@ final class JobCenter: ObservableObject {
     }
 }
 
+/// After scheduling: show the Calendar tab, in Month view, with this day selected.
+@MainActor
+final class CalendarLink: ObservableObject {
+    static let shared = CalendarLink()
+    @Published var showDay: Date?
+    func show(_ day: Date) { showDay = day }
+}
+
+extension View {
+    /// Puts the saving bar above this screen (pushing it down, never covering it).
+    /// Used on the tabs and on every sheet, so the bar is never hidden behind a screen.
+    func withJobBanner() -> some View {
+        VStack(spacing: 0) {
+            JobBanner()
+            self
+        }
+    }
+}
+
 /// The thin bar pinned to the top of every tab while something is saving.
 struct JobBanner: View {
     @ObservedObject private var center = JobCenter.shared
@@ -212,7 +231,7 @@ struct JobBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(failed ? AnyShapeStyle(Color.red.opacity(0.15)) : AnyShapeStyle(.bar))
+        .background(failed ? AnyShapeStyle(Color.red.opacity(0.15)) : AnyShapeStyle(.bar), ignoresSafeAreaEdges: .top)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .combine)
     }
