@@ -139,13 +139,17 @@ final class ProjectModel: ObservableObject {
 struct ProjectView: View {
     @StateObject private var model: ProjectModel
     @State private var showBatch = false
+    /// Opened from a starred clip in Your footage: go straight to that clip's editor once loaded.
+    @State private var jumpTo: UUID?
+    @State private var editingClip: UUID?
 
     init(url: URL, useClaude: Bool, assetID: String? = nil) {
         _model = StateObject(wrappedValue: ProjectModel(url: url, useClaude: useClaude, assetID: assetID))
     }
 
-    init(saved: SavedProject, url: URL? = nil) {
+    init(saved: SavedProject, url: URL? = nil, openClip: UUID? = nil) {
         _model = StateObject(wrappedValue: ProjectModel(saved: saved, url: url))
+        _jumpTo = State(initialValue: openClip)
     }
 
     var body: some View {
@@ -169,7 +173,18 @@ struct ProjectView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.start() }
         .onAppear { model.sortStarredFirst() }
-        .onChange(of: model.phase) { _, p in if p == .ready { model.sortStarredFirst() } }
+        .onChange(of: model.phase) { _, p in
+            if p == .ready {
+                model.sortStarredFirst()
+                if let id = jumpTo, model.clips.contains(where: { $0.id == id }) { editingClip = id }
+                jumpTo = nil
+            }
+        }
+        .navigationDestination(item: $editingClip) { id in
+            if let a = model.analysis, let i = model.clips.firstIndex(where: { $0.id == id }) {
+                ClipEditorView(clip: $model.clips[i], analysis: a)
+            }
+        }
         .onChange(of: model.clips) { _, _ in model.persist() }
         .sheet(isPresented: $showBatch) {
             if let a = model.analysis { BatchScheduleSheet(model: model, analysis: a).withJobBanner() }
