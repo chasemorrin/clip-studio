@@ -76,6 +76,9 @@ struct HomeView: View {
     @AppStorage("footageStarredOnly") private var starredOnly = false
     @AppStorage("footageScheduleFilter") private var scheduleFilterRaw = ScheduleFilter.all.rawValue
     @State private var starred: [StarredClip] = []
+    /// The list's height before a filter shrinks it, kept as its minimum so the page doesn't scroll up.
+    @State private var listHeight: CGFloat = 0
+    @State private var listMinHeight: CGFloat = 0
     private var scheduleFilter: ScheduleFilter { ScheduleFilter(rawValue: scheduleFilterRaw) ?? .all }
     @AppStorage("pickMode") private var modeRaw = PickMode.claude.rawValue
     /// The video picked and shown in the preview, waiting for "Find clips" / "Edit this video".
@@ -299,14 +302,18 @@ struct HomeView: View {
                         Button { openSaved = OpenSaved(project: p) } label: { savedRow(p) }
                             .buttonStyle(.plain)
                             .contextMenu {
-                                Button("Remove", systemImage: "trash", role: .destructive) { confirmDelete = p }
+                                Button(role: .destructive) { confirmDelete = p } label: {
+                                    MenuLabel(title: "Remove", icon: "trash", color: .systemRed)
+                                }
                             }
                     }
                 }
                 Text("Touch and hold a video to remove it.").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: listMinHeight, alignment: .topLeading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+        .onDisappear { listMinHeight = 0 }
         .task(id: StarredKey(on: starredOnly, filter: scheduleFilterRaw, projects: store.projects)) { loadStarred() }
     }
 
@@ -321,6 +328,7 @@ struct HomeView: View {
     private var filterButtons: some View {
         HStack(spacing: 6) {
             Button {
+                holdHeight()
                 withAnimation(.easeInOut(duration: 0.2)) { starredOnly.toggle() }
             } label: {
                 Image(systemName: starredOnly ? "star.fill" : "star")
@@ -330,6 +338,7 @@ struct HomeView: View {
             }
             .accessibilityLabel(starredOnly ? "Showing starred clips" : "Show starred clips")
             Button {
+                holdHeight()
                 withAnimation(.easeInOut(duration: 0.2)) { scheduleFilterRaw = scheduleFilter.next.rawValue }
             } label: {
                 let tint: Color = scheduleFilter == .all ? .secondary : scheduleFilter == .scheduled ? Theme.accent : .red
@@ -348,6 +357,11 @@ struct HomeView: View {
                                 : scheduleFilter == .scheduled ? "Showing only scheduled" : "Showing only not scheduled")
         }
         .font(.subheadline.weight(.semibold))
+    }
+
+    /// Keeps the list at least as tall as it is now, so a shorter filtered list doesn't scroll the page.
+    private func holdHeight() {
+        listMinHeight = max(listMinHeight, listHeight)
     }
 
     /// "Showing 4 of 12 videos" when a filter is on.

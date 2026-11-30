@@ -282,6 +282,17 @@ struct PostMenu: View {
 
     /// Menus tint icons with the app's gold; an "original" white image keeps its color.
     private func item(_ title: String, _ icon: String, color: UIColor = .white) -> some View {
+        MenuLabel(title: title, icon: icon, color: color)
+    }
+}
+
+/// A menu item whose icon keeps its own color (menus otherwise tint icons with the app's gold).
+struct MenuLabel: View {
+    let title: String
+    let icon: String
+    var color: UIColor = .white
+
+    var body: some View {
         Label {
             Text(title)
         } icon: {
