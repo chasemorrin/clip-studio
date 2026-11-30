@@ -52,6 +52,7 @@ struct ManualVideoView: View {
                     Task { @MainActor in progress = p; status = label }
                 }
                 a.sourceAssetID = assetID
+                a.sourceProjectID = projectID
                 var whole = ClipSuggestion(start: 0, end: a.duration, title: "", why: "", onScreenText: "", caption: "", hashtags: [])
                 whole.hashtags = DefaultHashtags.list
                 whole.framing = Framing(zoom: 1)   // no zoom: the whole picture

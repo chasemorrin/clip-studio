@@ -339,7 +339,8 @@ enum PostJobs {
                 report("Uploading…", nil)
                 memo.postID = try await posts.schedule(file: memo.file!, clip: clip, at: when, autoPost: autoPost,
                                                        youtube: youtube, youtubeTitle: youtubeTitle,
-                                                       extraMedia: memo.extras ?? [], sourceAssetID: analysis.sourceAssetID)
+                                                       extraMedia: memo.extras ?? [], sourceAssetID: analysis.sourceAssetID,
+                                                       sourceProjectID: analysis.sourceProjectID)
             }
             return try await finish(memo.postID!, posts: posts, when: when, now: now, pushBack: pushBack, report: report)
         }

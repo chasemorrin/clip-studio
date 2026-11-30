@@ -253,18 +253,20 @@ final class PostsStore: ObservableObject {
     /// Uploads a finished clip and puts it on the calendar. Returns the new post's id.
     @discardableResult
     func schedule(file: URL, clip: ClipSuggestion, at date: Date, autoPost: Bool, youtube: Bool = false, youtubeTitle: String? = nil,
-                  extraMedia: [(key: String, type: String)] = [], sourceAssetID: String? = nil) async throws -> String {
+                  extraMedia: [(key: String, type: String)] = [], sourceAssetID: String? = nil,
+                  sourceProjectID: UUID? = nil) async throws -> String {
         let media = try await APIClient.shared.upload(file: file)
         // Extra photos/videos make it a carousel; YouTube still gets the clip (the first video).
         return try await create(title: clip.title, caption: clip.fullCaption, notes: clip.why,
                                 format: extraMedia.isEmpty ? "reel" : "carousel",
                                 media: [media] + extraMedia, at: date, autoPost: autoPost, youtube: youtube, youtubeTitle: youtubeTitle,
                                 youtubeDescription: clip.youtubeDescription,
-                                plan: sourceAssetID.flatMap { ClipPlan(clip: clip, assetId: $0).json })
+                                plan: ClipPlan.json(clip: clip, assetId: sourceAssetID, projectId: sourceProjectID))
     }
 
     /// Replaces a scheduled clip's video after re-editing it, and removes the old file.
-    func replaceClip(_ post: Post, file: URL, clip: ClipSuggestion, sourceAssetID: String?) async throws {
+    func replaceClip(_ post: Post, file: URL, clip: ClipSuggestion, sourceAssetID: String?,
+                     sourceProjectID: UUID? = nil) async throws {
         let media = try await APIClient.shared.upload(file: file)
         // Only the clip (the first item) changes; a carousel's other items stay.
         let rest = post.media.dropFirst().map { ["key": $0.key, "type": $0.type] }
@@ -272,7 +274,7 @@ final class PostsStore: ObservableObject {
         var body: [String: Any] = [
             "media": [["key": media.key, "type": media.type]] + rest,
         ]
-        if let sourceAssetID, let plan = ClipPlan(clip: clip, assetId: sourceAssetID).json { body["plan"] = plan }
+        if let plan = ClipPlan.json(clip: clip, assetId: sourceAssetID, projectId: sourceProjectID) { body["plan"] = plan }
         try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: body)
         if let old = post.media.first, old.key != media.key {
             _ = try? await APIClient.shared.request("DELETE", "v1/media/\(old.key)")

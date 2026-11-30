@@ -65,7 +65,7 @@ private struct CachedAnalysis: Codable {
                               noisiness: noisiness, breaths: breaths,
                               sections: sections.compactMap { $0.count == 2 && $0[0] <= $0[1] ? $0[0]...$0[1] : nil },
                               frames: frames, isPortrait: isPortrait, sourceSize: CGSize(width: width, height: height))
-        a.sourceAssetID = assetID
+        a.sourceAssetID = assetID.isEmpty ? nil : assetID
         return a
     }
 }
@@ -97,6 +97,8 @@ final class ProjectStore: ObservableObject {
         guard !assetID.isEmpty else { return nil }
         return projects.first { $0.assetID == assetID }
     }
+
+    func project(id: UUID) -> SavedProject? { projects.first { $0.id == id } }
 
     /// The app's own copy of the video, if it kept one.
     func videoFile(for project: SavedProject) -> URL? {

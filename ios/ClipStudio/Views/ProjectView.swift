@@ -59,6 +59,7 @@ final class ProjectModel: ObservableObject {
                 }
             }
             a.sourceAssetID = assetID
+            a.sourceProjectID = projectID
             analysis = a
             if useClaude { await suggest() } else { onDevice() }
         } catch {
@@ -81,7 +82,8 @@ final class ProjectModel: ObservableObject {
                 throw APIError(code: "missing", message: "The video for these clips is no longer on this iPhone.")
             }
             url = file
-            if let a = ProjectStore.shared.analysis(for: saved, url: file) {
+            if var a = ProjectStore.shared.analysis(for: saved, url: file) {
+                a.sourceProjectID = saved.id
                 analysis = a
             } else {
                 var a = try await VideoAnalyzer.analyze(url: file) { [weak self] p, label in
@@ -90,7 +92,8 @@ final class ProjectModel: ObservableObject {
                         self?.progressLabel = label
                     }
                 }
-                a.sourceAssetID = saved.assetID
+                a.sourceAssetID = saved.assetID.isEmpty ? nil : saved.assetID
+                a.sourceProjectID = saved.id
                 analysis = a
             }
             clips = ProjectStore.shared.clips(for: saved.id) ?? []

@@ -757,6 +757,8 @@ struct ClipReeditView: View {
     @State private var status: String
     @State private var progress: Double?
     @State private var failure: String?
+    /// False when the original couldn't be found and you're editing the scheduled video instead.
+    @State private var usingOriginal = true
 
     init(post: Post, plan: ClipPlan?) {
         self.post = post
@@ -772,13 +774,15 @@ struct ClipReeditView: View {
         ZStack {  // a real container, so .task below runs once
             if let analysis {
                 VStack(spacing: 0) {
-                    if plan == nil {
+                    if plan == nil || !usingOriginal {
                         Text("Editing the scheduled video. Its on-screen text is already part of the picture.")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.top, 6)
                     }
                     ClipEditorView(clip: $clip, analysis: analysis, postID: post.id) { file, edited in
                         let latest = posts.posts.first { $0.id == post.id } ?? post
-                        try await posts.replaceClip(latest, file: file, clip: edited, sourceAssetID: plan?.assetId)
+                        try await posts.replaceClip(latest, file: file, clip: edited,
+                                                    sourceAssetID: usingOriginal ? analysis.sourceAssetID : nil,
+                                                    sourceProjectID: usingOriginal ? analysis.sourceProjectID : nil)
                     }
                 }
             } else if let failure {
@@ -802,22 +806,48 @@ struct ClipReeditView: View {
         .task {
             guard analysis == nil, failure == nil else { return }
             do {
-                let url: URL
+                var url: URL?
+                var assetID: String?
+                var projectID: UUID?
                 if let plan {
-                    url = try await SourceVideo.load(assetId: plan.assetId)
-                } else {
+                    // 1. The original in Photos.
+                    if !plan.assetId.isEmpty, let found = try? await SourceVideo.load(assetId: plan.assetId) {
+                        url = found
+                        assetID = plan.assetId
+                    }
+                    // 2. Its copy in Your footage (videos shared from Photos).
+                    if url == nil, let id = plan.projectId.flatMap(UUID.init(uuidString:)),
+                       let project = ProjectStore.shared.project(id: id) {
+                        if let copy = ProjectStore.shared.videoFile(for: project) {
+                            url = copy
+                        } else if !project.assetID.isEmpty, let found = try? await SourceVideo.load(assetId: project.assetID) {
+                            url = found
+                            assetID = project.assetID
+                        }
+                        if url != nil { projectID = id }
+                    }
+                }
+                if url == nil {
+                    // 3. Otherwise, the scheduled video itself.
+                    usingOriginal = false
+                    status = "Downloading the scheduled video…"
                     guard let first = try await PostFiles.download(post, posts: posts).first else {
                         throw APIError(code: "missing", message: "This post has no video.")
                     }
                     url = first
                 }
-                var a = try await VideoAnalyzer.analyze(url: url, minimumDuration: 1, requireAudio: false) { p, label in
+                var a = try await VideoAnalyzer.analyze(url: url!, minimumDuration: 1, requireAudio: false) { p, label in
                     Task { @MainActor in progress = p; status = label }
                 }
-                a.sourceAssetID = plan?.assetId
-                if plan == nil {
+                a.sourceAssetID = assetID
+                a.sourceProjectID = projectID
+                if plan == nil || !usingOriginal {
+                    // The scheduled video already has its trim, text and framing baked in.
                     clip.start = 0
                     clip.end = a.duration
+                    clip.onScreenText = ""
+                    clip.framing = Framing(zoom: 1)
+                    clip.textTop = nil
                 } else {
                     clip.end = min(clip.end, a.duration)
                 }

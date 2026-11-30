@@ -20,9 +20,12 @@ struct ClipPlan: Codable, Hashable {
     var textSeconds: Double?
     var textColor: String?
     var textTop: Double?
+    /// Its place in Your footage on this phone, which keeps a copy of videos that aren't in Photos.
+    var projectId: String?
 
-    init(clip: ClipSuggestion, assetId: String) {
+    init(clip: ClipSuggestion, assetId: String, projectId: UUID? = nil) {
         self.assetId = assetId
+        self.projectId = projectId?.uuidString
         start = clip.start
         end = clip.end
         title = clip.title
@@ -48,6 +51,13 @@ struct ClipPlan: Codable, Hashable {
         c.textTop = textTop
         c.keep = true
         return c
+    }
+
+    /// The plan to store with a post, when the original video can be found again (in Photos or Your footage).
+    static func json(clip: ClipSuggestion, assetId: String?, projectId: UUID?) -> [String: Any]? {
+        let asset = assetId ?? ""
+        guard !asset.isEmpty || projectId != nil else { return nil }
+        return ClipPlan(clip: clip, assetId: asset, projectId: projectId).json
     }
 
     /// As a JSON object for the server.
