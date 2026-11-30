@@ -491,7 +491,7 @@ struct PostEditSheet: View {
                         let yt: Bool? = session.youtubeChannel != nil ? youtube : nil
                         let ytTitle = youtube ? fullYouTubeTitle : nil
                         let ytDescription = youtubeDescription
-                        JobCenter.shared.add(title.isEmpty ? "Post" : title) { report in
+                        JobCenter.shared.add(title.isEmpty ? "Post" : title, postID: target.id) { report in
                             report("Saving changes…", nil)
                             try await posts.update(target, title: title, publishAt: when, caption: caption, autoPost: autoPost,
                                                    youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription)

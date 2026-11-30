@@ -442,7 +442,7 @@ struct ClipEditorView: View {
         let ready = output.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
         let memo = JobMemo()
         memo.file = ready
-        JobCenter.shared.add(snapshot.title, clipID: snapshot.id, postID: postID) { report in
+        JobCenter.shared.add(snapshot.title, clipID: snapshot.id, postID: postID, replacesMedia: true) { report in
             if memo.file == nil || !FileManager.default.fileExists(atPath: memo.file!.path) {
                 report("Making the new version…", 0)
                 memo.file = try await ClipRenderer.render(clip: snapshot, analysis: analysis) { p in

@@ -21,8 +21,12 @@ final class JobCenter: ObservableObject {
         let title: String
         /// The clip this job is for, so its editor can show it's saving.
         let clipID: UUID?
-        /// The scheduled post whose video this job replaces, so its page can show it's saving.
+        /// The scheduled post this job changes. Jobs for the same post count as one in "+N waiting".
         var postID: String? = nil
+        /// True if it replaces the post's video (its page shows "Saving the new version…").
+        var replacesMedia = false
+        /// Steps of one change (new video, then the post's details) share a group.
+        var group: String { postID ?? clipID?.uuidString ?? id.uuidString }
         var state: State = .waiting
         var step = "Waiting…"
         var progress: Double?
@@ -55,8 +59,9 @@ final class JobCenter: ObservableObject {
     }
 
     /// Adds a job to the line and starts it as soon as it's its turn.
-    func add(_ title: String, clipID: UUID? = nil, postID: String? = nil, work: @escaping Work) {
-        let job = Job(title: title.isEmpty ? "Untitled" : title, clipID: clipID, postID: postID)
+    func add(_ title: String, clipID: UUID? = nil, postID: String? = nil, replacesMedia: Bool = false,
+             work: @escaping Work) {
+        let job = Job(title: title.isEmpty ? "Untitled" : title, clipID: clipID, postID: postID, replacesMedia: replacesMedia)
         jobs.append(job)
         works[job.id] = work
         runNext()
@@ -69,7 +74,7 @@ final class JobCenter: ObservableObject {
 
     /// True while a new video for this post is still being made or uploaded.
     func isReplacingMedia(_ postID: String) -> Bool {
-        jobs.contains { $0.postID == postID && ($0.state == .waiting || $0.state == .running || $0.state == .paused) }
+        jobs.contains { $0.postID == postID && $0.replacesMedia && ($0.state == .waiting || $0.state == .running || $0.state == .paused) }
     }
 
     func retry(_ id: UUID) {
@@ -93,7 +98,12 @@ final class JobCenter: ObservableObject {
             ?? jobs.last
     }
 
-    var waitingCount: Int { jobs.filter { $0.state == .waiting || $0.state == .paused }.count }
+    /// Other changes waiting their turn. Steps of the change on the bar (same post) aren't counted.
+    var waitingCount: Int {
+        let showing = current?.group
+        let groups = Set(jobs.filter { ($0.state == .waiting || $0.state == .paused) && $0.group != showing }.map(\.group))
+        return groups.count
+    }
 
     private func runNext() {
         guard !running, !inBackground,
