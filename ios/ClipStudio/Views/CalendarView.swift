@@ -403,6 +403,16 @@ struct PostEditSheet: View {
     @State private var previewFiles: [URL] = []
     @State private var savingToPhotos = false
     @State private var savedToPhotos = false
+    /// The fields as they were when the screen opened, to tell whether anything changed.
+    @State private var original: [String] = []
+    /// One shared player, so the video keeps playing (and isn't loaded again) when you scroll it off screen.
+    @StateObject private var preview = PreviewPlayer()
+
+    private var editableFields: [String] {
+        [title, caption, String(Int(when.timeIntervalSince1970 / 60)), String(autoPost), String(youtube),
+         youtubeTitle, youtubeTags]
+    }
+    private var hasChanges: Bool { !original.isEmpty && editableFields != original }
 
     /// The latest copy from the server (it changes after re-editing the clip).
     private var current: Post { posts.posts.first { $0.id == post.id } ?? post }
@@ -434,7 +444,7 @@ struct PostEditSheet: View {
                         .listRowInsets(EdgeInsets())
                         .transition(.opacity)
                     } else {
-                        PostMediaPreview(post: current, files: $previewFiles)
+                        PostMediaPreview(post: current, files: $previewFiles, holder: preview)
                             .listRowInsets(EdgeInsets())
                             .transition(.opacity)
                     }
@@ -500,7 +510,7 @@ struct PostEditSheet: View {
                         }
                         dismiss()
                     }
-                    .disabled(saving)
+                    .disabled(saving || !hasChanges)
                 }
             }
             .onAppear {
@@ -514,11 +524,13 @@ struct PostEditSheet: View {
                 youtubeTitle = saved.base
                 youtubeTags = DefaultHashtags.format(saved.tags.isEmpty
                     ? DefaultHashtags.split(post.youtube.description ?? post.caption).tags : saved.tags)
+                if original.isEmpty { original = editableFields }
             }
+            .onDisappear { preview.stop() }
             .onChange(of: current.media.map(\.key)) { _, _ in savedToPhotos = false }
             // After re-editing the clip, pick up its new title and caption.
-            .onChange(of: current.caption) { _, v in caption = v }
-            .onChange(of: current.title) { _, v in title = v }
+            .onChange(of: current.caption) { _, v in caption = v; original = editableFields }
+            .onChange(of: current.title) { _, v in title = v; original = editableFields }
         }
     }
 }
@@ -590,15 +602,56 @@ enum PostFiles {
 
 /// Plays a post's video (or shows its photos). Downloads the file to the phone first,
 /// which is more reliable than streaming it.
+/// The Edit Post screen's video player. Owned by the screen (not the preview row), so scrolling
+/// the preview off screen doesn't stop it or load it again.
+@MainActor
+final class PreviewPlayer: ObservableObject {
+    @Published var player: AVPlayer?
+    @Published var playing = false
+    /// Which media the player is showing (the post's file keys).
+    var key = ""
+    private var loopObserver: NSObjectProtocol?
+
+    func load(_ url: URL, key: String) {
+        stop()
+        self.key = key
+        let p = AVPlayer(url: url)
+        // Loop, like Instagram.
+        loopObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
+                                                              object: p.currentItem, queue: .main) { _ in
+            p.seek(to: .zero)
+            p.play()
+        }
+        player = p
+    }
+
+    func toggle() {
+        guard let player else { return }
+        if playing { player.pause() } else { player.play() }
+        playing.toggle()
+    }
+
+    func stop() {
+        player?.pause()
+        playing = false
+        if let loopObserver { NotificationCenter.default.removeObserver(loopObserver) }
+        loopObserver = nil
+        player = nil
+        key = ""
+    }
+}
+
 struct PostMediaPreview: View {
     let post: Post
     @Binding var files: [URL]
+    @ObservedObject var holder: PreviewPlayer
     @EnvironmentObject var posts: PostsStore
-    @State private var player: AVPlayer?
-    @State private var playing = false
-    @State private var loopObserver: NSObjectProtocol?
     @State private var loading = false
     @State private var failure: String?
+
+    private var player: AVPlayer? { holder.player }
+    private var playing: Bool { holder.playing }
+    private var mediaKey: String { post.media.map(\.key).joined(separator: ",") }
 
     var body: some View {
         ZStack {  // a real container, so .task below runs once instead of restarting whenever the content switches
@@ -658,21 +711,16 @@ struct PostMediaPreview: View {
                 .background(Color.black)
             }
         }
-        .task(id: post.media.map(\.key).joined(separator: ",")) { await load() }
-        .onDisappear {
-            player?.pause()
-            playing = false
-        }
+        .task(id: mediaKey) { await load() }
     }
 
-    private func togglePlay() {
-        guard let player else { return }
-        if playing { player.pause() } else { player.play() }
-        playing.toggle()
-    }
+    private func togglePlay() { holder.toggle() }
 
     private func load() async {
         guard !post.media.isEmpty else { return }
+        // Already loaded (scrolled back into view): keep what's there, still playing.
+        if holder.key == mediaKey, !files.isEmpty { return }
+        let isVideo = post.media.first?.isVideo == true
         loading = true
         failure = nil
         defer { loading = false }
@@ -684,15 +732,11 @@ struct PostMediaPreview: View {
             return
         }
         files = got
-        if post.media.first?.isVideo == true, let first = got.first {
-            let p = AVPlayer(url: first)
-            // Loop, like Instagram.
-            loopObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
-                                                                  object: p.currentItem, queue: .main) { _ in
-                p.seek(to: .zero)
-                p.play()
-            }
-            player = p
+        if isVideo, let first = got.first {
+            holder.load(first, key: mediaKey)
+        } else {
+            holder.stop()
+            holder.key = mediaKey
         }
     }
 

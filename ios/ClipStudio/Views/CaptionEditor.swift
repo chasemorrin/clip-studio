@@ -30,11 +30,19 @@ enum FriendHandles {
     }
 }
 
+/// An @handle just typed (followed by a space) and where it sits in the caption box.
+struct HandleOffer: Equatable {
+    var handle: String
+    var rect: CGRect
+}
+
 /// A plain UIKit text view, so the app always knows where the cursor is and can move it.
 struct CaptionTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var cursor: Int            // UTF-16 offset of the cursor
     @Binding var pendingCursor: Int?    // set to move the cursor after inserting a handle
+    /// Set when an @handle is finished with a space, so the caption box can offer to save it.
+    var offer: Binding<HandleOffer?> = .constant(nil)
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -123,6 +131,29 @@ struct CaptionTextView: UIViewRepresentable {
             DispatchQueue.main.async {
                 if self.parent.cursor != c { self.parent.cursor = c }
             }
+            if let o = finishedHandle(in: v) { parent.offer.wrappedValue = o }
+        }
+
+        /// "@name " just typed: the handle and where it is on screen (in the text view's coordinates).
+        private func finishedHandle(in v: UITextView) -> HandleOffer? {
+            let ns = (v.text ?? "") as NSString
+            let loc = v.selectedRange.location
+            guard loc >= 3, loc <= ns.length,
+                  let last = UnicodeScalar(ns.character(at: loc - 1)),
+                  CharacterSet.whitespacesAndNewlines.contains(last) else { return nil }
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._"))
+            var i = loc - 1
+            while i > 0, let s = UnicodeScalar(ns.character(at: i - 1)), allowed.contains(s) { i -= 1 }
+            guard i > 0, ns.character(at: i - 1) == 64 else { return nil }  // "@"
+            if i - 1 > 0, let before = UnicodeScalar(ns.character(at: i - 2)),
+               !CharacterSet.whitespacesAndNewlines.contains(before) { return nil }  // an email, not a handle
+            let word = ns.substring(with: NSRange(location: i, length: loc - 1 - i))
+            guard let handle = FriendHandles.normalize(word),
+                  let start = v.position(from: v.beginningOfDocument, offset: i - 1),
+                  let end = v.position(from: start, offset: loc - i),
+                  let range = v.textRange(from: start, to: end) else { return nil }
+            let rect = v.firstRect(for: range).offsetBy(dx: -v.contentOffset.x, dy: -v.contentOffset.y)
+            return HandleOffer(handle: handle, rect: rect)
         }
 
         func textViewDidChangeSelection(_ v: UITextView) {
@@ -143,8 +174,26 @@ struct CaptionEditor: View {
     @AppStorage(FriendHandles.storageKey) private var handlesJSON = "[]"
     @State private var cursor = 0
     @State private var pendingCursor: Int?
+    @State private var offer: HandleOffer?
 
     private var handles: [FriendHandle] { FriendHandles.decode(handlesJSON) }
+
+    /// The bubble offering to save a new @handle, if it isn't saved yet.
+    private var unsavedOffer: HandleOffer? {
+        guard let offer, !handles.contains(where: { $0.handle == offer.handle }) else { return nil }
+        return offer
+    }
+
+    private func saveOffer() {
+        guard let o = offer else { return }
+        var list = FriendHandles.decode(handlesJSON)
+        if !list.contains(where: { $0.handle == o.handle }) {
+            list.append(FriendHandle(handle: o.handle, name: ""))
+            handlesJSON = FriendHandles.encode(list)
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.easeOut(duration: 0.2)) { offer = nil }
+    }
 
     /// The "@partial" word right before the cursor, as a UTF-16 range plus what's typed after the @.
     private var mention: (range: NSRange, query: String)? {
@@ -177,8 +226,31 @@ struct CaptionEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CaptionTextView(text: $text, cursor: $cursor, pendingCursor: $pendingCursor)
+            CaptionTextView(text: $text, cursor: $cursor, pendingCursor: $pendingCursor, offer: $offer)
                 .frame(minHeight: minHeight)
+                .overlay(alignment: .topLeading) {
+                    GeometryReader { geo in
+                        if let o = unsavedOffer {
+                            let width: CGFloat = 210
+                            // Above the word, or below it when it's on the first line.
+                            let y = o.rect.minY > 40 ? o.rect.minY - 38 : o.rect.maxY + 6
+                            let x = min(max(0, o.rect.midX - width / 2), max(0, geo.size.width - width))
+                            HandleSaveBubble(handle: o.handle, save: saveOffer) {
+                                withAnimation(.easeOut(duration: 0.2)) { offer = nil }
+                            }
+                            .frame(width: width)
+                            .offset(x: x, y: y)
+                            .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
+                            .task(id: o) {
+                                // Goes away on its own after a few seconds.
+                                try? await Task.sleep(for: .seconds(6))
+                                if offer == o { withAnimation(.easeOut(duration: 0.2)) { offer = nil } }
+                            }
+                        }
+                    }
+                    .animation(.spring(duration: 0.25), value: unsavedOffer)
+                }
+                .zIndex(1)
             if !suggestions.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -210,6 +282,37 @@ struct CaptionEditor: View {
         let replacement = "@\(h.handle) "
         text = (text as NSString).replacingCharacters(in: m.range, with: replacement)
         pendingCursor = m.range.location + (replacement as NSString).length
+    }
+}
+
+/// "Save @name" — the little bubble that adds a new handle to your list in Settings.
+private struct HandleSaveBubble: View {
+    let handle: String
+    let save: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: save) {
+                Label("Save @\(handle)", systemImage: "person.crop.circle.badge.plus")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .buttonStyle(.borderless)
+            .tint(Theme.accent)
+            Button(action: dismiss) {
+                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Don't save")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Theme.accent.opacity(0.35), lineWidth: 1))
+        .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

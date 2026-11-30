@@ -85,6 +85,7 @@ struct ClipEditorView: View {
 
     @StateObject private var looper = LoopingPlayer()
     @ObservedObject private var jobs = JobCenter.shared
+    @State private var originalLook: Look?
     @Environment(\.dismiss) private var dismiss
     @State private var savedToPost = false
     @State private var rendering = false
@@ -179,14 +180,14 @@ struct ClipEditorView: View {
                         Text("On-screen text").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                         Spacer()
                         TextColorMenu(color: clip.textColorChoice) { c in
-                            clip.textColor = c == .white ? nil : c.rawValue; output = nil; saved = false
+                            clip.textColor = c.rawValue; output = nil; saved = false
                         }
                         .equatable()
                     }
                     TextField("Leave empty for no text", text: $clip.onScreenText)
                         .textFieldStyle(.roundedBorder)
                     HStack(spacing: 4) {
-                        Text(clip.textSeconds == 0 ? "Shows for" : "Shows for the first")
+                        Text((clip.textSeconds ?? TextDefaults.seconds) == 0 ? "Shows for" : "Shows for the first")
                         TextSecondsMenu(seconds: clip.textSeconds) { s in
                             clip.textSeconds = s; output = nil; saved = false
                         }
@@ -224,6 +225,13 @@ struct ClipEditorView: View {
         .navigationTitle(clip.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if reEditing, let onSaveToPost {
+                // Re-editing a scheduled post's clip: Save, like the Edit Post screen.
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { saveToPost(onSaveToPost) }
+                        .disabled(!lookChanged || jobs.isBusy(clip.id))
+                }
+            }
             if !reEditing {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -237,7 +245,10 @@ struct ClipEditorView: View {
                 }
             }
         }
-        .onAppear { looper.load(url: analysis.url, start: clip.start, end: clip.end) }
+        .onAppear {
+            looper.load(url: analysis.url, start: clip.start, end: clip.end)
+            if originalLook == nil { originalLook = look }
+        }
         .onDisappear { looper.pause() }
         .onChange(of: clip.start) { _, _ in rangeChanged() }
         .onChange(of: clip.end) { _, _ in rangeChanged() }
@@ -317,6 +328,21 @@ struct ClipEditorView: View {
         )
     }
 
+    /// What re-editing can change (length, text, framing), to grey out Save until something changes.
+    private struct Look: Equatable {
+        var start, end: Double
+        var text: String
+        var seconds: Double?
+        var color: String?
+        var top: Double?
+        var framing: Framing
+    }
+    private var look: Look {
+        Look(start: clip.start, end: clip.end, text: clip.onScreenText, seconds: clip.textSeconds,
+             color: clip.textColor, top: clip.textTop, framing: framingBinding.wrappedValue)
+    }
+    private var lookChanged: Bool { originalLook.map { $0 != look } ?? false }
+
     private var showsTextNow: Bool {
         let t = looper.currentTime - clip.start
         return t >= 0.3 && t <= clip.textDuration
@@ -372,16 +398,9 @@ struct ClipEditorView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.accent)
         }
-        if let onSaveToPost, !rendering {
-            Button {
-                saveToPost(onSaveToPost)
-            } label: {
-                Label(jobs.isBusy(clip.id) ? "Saving…" : savedToPost ? "Sent to save" : "Save changes to this post",
-                      systemImage: savedToPost ? "checkmark" : "square.and.arrow.up.on.square")
-                    .frame(maxWidth: .infinity).padding(.vertical, 6)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(jobs.isBusy(clip.id) || savedToPost)
+        if onSaveToPost != nil {
+            // Saved with the Save button at the top.
+            EmptyView()
         } else if !rendering {
             Button {
                 looper.pause()
@@ -622,16 +641,16 @@ struct TextSecondsMenu: View, Equatable {
     var body: some View {
         Menu {
             Picker("How long", selection: Binding(
-                get: { seconds ?? ClipRenderer.textSeconds },
-                set: { set($0 == ClipRenderer.textSeconds ? nil : $0) }
+                get: { seconds ?? TextDefaults.seconds },
+                set: { set($0) }
             )) {
-                ForEach([3.0, 4, 5, 6, 8, 10, 15], id: \.self) { s in
+                ForEach(TextDefaults.secondsChoices, id: \.self) { s in
                     Text("\(Int(s)) seconds").tag(s)
                 }
                 Text("The whole clip").tag(0.0)
             }
         } label: {
-            Text(seconds == 0 ? "the whole clip" : "\(Int(seconds ?? ClipRenderer.textSeconds)) seconds")
+            Text((seconds ?? TextDefaults.seconds) == 0 ? "the whole clip" : "\(Int(seconds ?? TextDefaults.seconds)) seconds")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.accent)
         }
@@ -659,13 +678,16 @@ struct TextColorMenu: View, Equatable {
                 }
             }
         } label: {
+            // The word and a brush, in the text's current color (on a faint pill so black still shows).
             HStack(spacing: 4) {
-                Circle()
-                    .fill(Color(color.uiColor))
-                    .frame(width: 16, height: 16)
-                    .overlay(Circle().stroke(.secondary.opacity(0.6), lineWidth: 1))
-                Text("Color").font(.footnote)
+                Image(systemName: "paintbrush.pointed.fill")
+                Text("Color")
             }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color(color.uiColor))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.gray.opacity(color == .black ? 0.45 : 0.15), in: Capsule())
         }
         .accessibilityLabel("Text color, \(color.name)")
     }

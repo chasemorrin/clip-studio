@@ -34,11 +34,25 @@ struct ClipSuggestion: Identifiable, Hashable {
 
     /// Seconds the text is shown in this clip.
     var textDuration: Double {
-        let s = textSeconds ?? ClipRenderer.textSeconds
+        let s = textSeconds ?? TextDefaults.seconds
         return s <= 0 ? length : min(s, length)
     }
-    var textColorChoice: TextColorChoice { TextColorChoice(rawValue: textColor ?? "") ?? .white }
+    var textColorChoice: TextColorChoice { textColor.flatMap(TextColorChoice.init(rawValue:)) ?? TextDefaults.color }
 }
+
+/// Your defaults for on-screen text (Settings → On-screen text), used by clips you haven't changed.
+enum TextDefaults {
+    static let secondsKey = "defaultTextSeconds"
+    static let colorKey = "defaultTextColor"
+    static let secondsChoices: [Double] = [3, 4, 5, 6, 8, 10, 15]
+
+    /// 0 means the whole clip.
+    static var seconds: Double { UserDefaults.standard.object(forKey: secondsKey) as? Double ?? ClipRenderer.textSeconds }
+    static var color: TextColorChoice {
+        UserDefaults.standard.string(forKey: colorKey).flatMap(TextColorChoice.init(rawValue:)) ?? .white
+    }
+}
+
 
 /// Colors for the on-screen text.
 enum TextColorChoice: String, CaseIterable, Identifiable {

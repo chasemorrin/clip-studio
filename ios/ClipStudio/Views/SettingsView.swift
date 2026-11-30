@@ -153,6 +153,8 @@ struct SettingsView: View {
 
                 FriendHandlesSection()
 
+                TextDefaultsSection()
+
                 Section {
                     TextEditor(text: $profile)
                         .frame(minHeight: 140)
@@ -308,6 +310,28 @@ struct TokenConnectSheet: View {
                     .disabled(working || token.trimmingCharacters(in: .whitespacesAndNewlines).count < 20)
                 }
             }
+        }
+    }
+}
+
+/// Settings section for the on-screen text defaults.
+struct TextDefaultsSection: View {
+    @AppStorage(TextDefaults.secondsKey) private var seconds = ClipRenderer.textSeconds
+    @AppStorage(TextDefaults.colorKey) private var color = TextColorChoice.white.rawValue
+
+    var body: some View {
+        Section {
+            Picker("Shows for", selection: $seconds) {
+                ForEach(TextDefaults.secondsChoices, id: \.self) { s in Text("\(Int(s)) seconds").tag(s) }
+                Text("The whole clip").tag(0.0)
+            }
+            Picker("Color", selection: $color) {
+                ForEach(TextColorChoice.allCases) { c in Text(c.name).tag(c.rawValue) }
+            }
+        } header: {
+            Text("On-screen text")
+        } footer: {
+            Text("Used for new clips. You can still change each clip in its editor.")
         }
     }
 }

@@ -230,7 +230,8 @@ struct YouTubeOptionsSection: View {
             }
             .tint(.red)
             .disabled(!connected || posted)
-            if isOn || posted {
+            // The title always shows, even with posting switched off (it's kept for later).
+            do {
                 if !compact, let copy = copyCaption {
                     HStack {
                         Text("Title").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
