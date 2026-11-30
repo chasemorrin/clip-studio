@@ -33,6 +33,15 @@ final class JobCenter: ObservableObject {
     }
 
     @Published private(set) var jobs: [Job] = []
+    /// The running job's step and percentage. Kept apart from `jobs` so only the bar redraws as the
+    /// percentage ticks; screens that just check "is this saving?" don't redraw (which made scrolling stutter).
+    let live = LiveProgress()
+
+    @MainActor
+    final class LiveProgress: ObservableObject {
+        @Published var step = ""
+        @Published var progress: Double?
+    }
     private var works: [UUID: Work] = [:]
     private var running = false
     private var inBackground = false
@@ -115,6 +124,8 @@ final class JobCenter: ObservableObject {
         leftDuringRun = false
         jobs[i].state = .running
         jobs[i].step = "Starting…"
+        live.step = "Starting…"
+        live.progress = nil
         let report: Report = { step, progress in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { JobCenter.shared.update(id, step: step, progress: progress) }
@@ -134,8 +145,11 @@ final class JobCenter: ObservableObject {
 
     private func update(_ id: UUID, step: String, progress: Double?) {
         guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state == .running else { return }
-        jobs[i].step = step
-        jobs[i].progress = progress
+        // Only redraw the bar for a new step or a whole-percent change.
+        let newPercent = progress.map { Int(($0 * 100).rounded()) }
+        let oldPercent = live.progress.map { Int(($0 * 100).rounded()) }
+        if live.step != step { live.step = step }
+        if newPercent != oldPercent || (progress == nil) != (live.progress == nil) { live.progress = progress }
     }
 
     private func finish(_ id: UUID, _ outcome: Result<String, Error>) {
@@ -219,6 +233,7 @@ private struct JobBannerHost: ViewModifier {
 struct JobBanner: View {
     let job: JobCenter.Job
     @ObservedObject private var center = JobCenter.shared
+    @ObservedObject private var live = JobCenter.shared.live
 
     var body: some View {
         bar(job)
@@ -245,6 +260,7 @@ struct JobBanner: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(job.title).font(.caption.weight(.semibold)).lineLimit(1)
                     Text(doneMessage ?? (failed ? "Couldn't finish: \(job.step)" : stepText(job)))
+                        .contentTransition(.numericText())
                         .font(.caption2)
                         .foregroundStyle(failed ? .red : .secondary)
                         .lineLimit(2)
@@ -265,7 +281,7 @@ struct JobBanner: View {
                     .accessibilityLabel("Dismiss")
                 }
             }
-            if job.state == .running, let p = job.progress {
+            if job.state == .running, let p = live.progress {
                 ProgressView(value: p).tint(Theme.accent)
             }
         }
@@ -277,8 +293,9 @@ struct JobBanner: View {
     }
 
     private func stepText(_ job: JobCenter.Job) -> String {
-        if let p = job.progress { return "\(job.step) \(Int((p * 100).rounded()))%" }
-        return job.step
+        guard job.state == .running else { return job.step }
+        if let p = live.progress { return "\(live.step) \(Int((p * 100).rounded()))%" }
+        return live.step
     }
 }
 
