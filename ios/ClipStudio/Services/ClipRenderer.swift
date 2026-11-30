@@ -12,9 +12,19 @@ enum ClipRenderer {
     /// Where the text block starts from the top, and how wide it can be (output pixels).
     static let textTop: CGFloat = 300
     static let textMaxWidth: CGFloat = renderSize.width - 140
-    /// Room around the text in its image, for the shadow.
+    /// Room around the text in its image.
     static let textPad: CGFloat = 28
     private static let textCache = NSCache<NSString, UIImage>()
+
+    /// The soft band behind the text: full width, a little taller than the text, fading out above and below.
+    static func bandHeight(for textImageHeight: CGFloat) -> CGFloat { textImageHeight + 120 }
+    static let bandStops: [(location: CGFloat, alpha: Double)] = [(0, 0), (0.3, 0.45), (0.7, 0.45), (1, 0)]
+    /// Black behind light text; white behind dark text.
+    static func bandColor(for text: UIColor) -> UIColor {
+        var w: CGFloat = 1, a: CGFloat = 1
+        text.getWhite(&w, alpha: &a)
+        return w < 0.35 ? .white : .black
+    }
 
     /// The on-screen text drawn as an image in output pixels: wrapped to the frame's width and, if it would
     /// take more than three lines, made a little smaller until it fits. The editor preview shows this same
@@ -252,15 +262,27 @@ enum ClipRenderer {
         videoLayer.frame = parent.frame
         parent.addSublayer(videoLayer)
 
-        // The text as a picture (wrapped and sized to fit). Video layers count y from the bottom.
+        // The text as a picture (wrapped and sized to fit) over a soft band. Video layers count y from the bottom.
+        let group = CALayer()
+        group.frame = parent.frame
         let label = CALayer()
         if let image = textImage(text, color: color) {
+            let textFrame = CGRect(x: (size.width - image.size.width) / 2,
+                                   y: size.height - (top - textPad) - image.size.height,
+                                   width: image.size.width, height: image.size.height)
+            let band = CAGradientLayer()
+            let h = bandHeight(for: image.size.height)
+            band.frame = CGRect(x: 0, y: textFrame.midY - h / 2, width: size.width, height: h)
+            let c = bandColor(for: color)
+            // Layer y runs bottom-up here, but the band is symmetric, so the order doesn't matter.
+            band.colors = bandStops.map { c.withAlphaComponent($0.alpha).cgColor }
+            band.locations = bandStops.map { NSNumber(value: Double($0.location)) }
+            group.addSublayer(band)
             label.contents = image.cgImage
-            label.frame = CGRect(x: (size.width - image.size.width) / 2,
-                                 y: size.height - (top - textPad) - image.size.height,
-                                 width: image.size.width, height: image.size.height)
+            label.frame = textFrame
         }
-        label.opacity = 0
+        group.addSublayer(label)
+        group.opacity = 0
 
         // 0.3s wait, 0.5s fade in, hold, 0.5s fade out.
         let total = max(seconds, 1.5)
@@ -271,8 +293,8 @@ enum ClipRenderer {
         fade.beginTime = AVCoreAnimationBeginTimeAtZero
         fade.isRemovedOnCompletion = false
         fade.fillMode = .forwards
-        label.add(fade, forKey: "fade")
-        parent.addSublayer(label)
+        group.add(fade, forKey: "fade")
+        parent.addSublayer(group)
 
         return AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: videoLayer, in: parent)
     }

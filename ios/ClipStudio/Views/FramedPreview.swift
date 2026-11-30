@@ -41,8 +41,11 @@ struct FramedPreview: View {
     @State private var dragBase: Framing?
     @State private var textBase: Double?
     @State private var movingText = false
+    /// Where the text is while you drag it; saved to the clip once you let go (saving on every
+    /// movement made the drag stutter).
+    @State private var liveTop: Double?
 
-    private var top: Double { textTop?.wrappedValue ?? Double(ClipRenderer.textTop) }
+    private var top: Double { liveTop ?? textTop?.wrappedValue ?? Double(ClipRenderer.textTop) }
 
     var body: some View {
         GeometryReader { geo in
@@ -56,6 +59,15 @@ struct FramedPreview: View {
                     .allowsHitTesting(false)
                 // The same text image the export uses, scaled down.
                 if showText || movingText, let image = ClipRenderer.textImage(text, color: textColor) {
+                    // The soft band behind the text, across the whole width, like the export.
+                    let band = ClipRenderer.bandHeight(for: image.size.height)
+                    LinearGradient(stops: ClipRenderer.bandStops.map { Gradient.Stop(color: Color(ClipRenderer.bandColor(for: textColor)).opacity($0.alpha), location: $0.location) },
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(width: Framing.canvas.width * k, height: band * k)
+                        .position(x: Framing.canvas.width / 2 * k,
+                                  y: (CGFloat(top) - ClipRenderer.textPad + image.size.height / 2) * k)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
                     Image(uiImage: image)
                         .resizable()
                         .frame(width: image.size.width * k, height: image.size.height * k)
@@ -112,16 +124,24 @@ struct FramedPreview: View {
                 movingText = true
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             }
-            .sequenced(before: DragGesture(minimumDistance: 0))
+            // Measured on the whole screen, not on the text itself: the text moves under your
+            // finger, so measuring on it made the position wobble.
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
             .onChanged { value in
-                guard case .second(true, let drag?) = value, let textTop else { return }
-                let base = textBase ?? textTop.wrappedValue
+                guard case .second(true, let drag?) = value else { return }
+                let base = textBase ?? top
                 if textBase == nil { textBase = base }
                 let lowest = Double(Framing.canvas.height - imageHeight + ClipRenderer.textPad - 40)
                 let highest = Double(ClipRenderer.textPad + 40)
-                textTop.wrappedValue = min(max(base + Double(drag.translation.height / k), highest), lowest)
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) {
+                    liveTop = min(max(base + Double(drag.translation.height / k), highest), lowest)
+                }
             }
             .onEnded { _ in
+                if let liveTop { textTop?.wrappedValue = liveTop }
+                liveTop = nil
                 textBase = nil
                 movingText = false
             }
