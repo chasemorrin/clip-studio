@@ -240,12 +240,20 @@ struct ProjectView: View {
 
 struct ClipRow: View {
     let clip: ClipSuggestion
+    @ObservedObject private var jobs = JobCenter.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(clip.title).font(.headline)
                 Spacer()
+                if jobs.isBusy(clip.id) {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text("Saving…").font(.caption)
+                    }
+                    .foregroundStyle(.secondary)
+                }
                 if clip.scheduledFor != nil {
                     Image(systemName: "calendar.badge.checkmark").foregroundStyle(Theme.accent)
                 }

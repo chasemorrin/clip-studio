@@ -1,0 +1,292 @@
+import SwiftUI
+import UIKit
+
+/// Long work (making a clip, uploading it, putting it on the calendar) that keeps going while you
+/// move around the app. One job runs at a time; the rest wait in line. A bar at the top of every
+/// tab shows how it's going.
+@MainActor
+final class JobCenter: ObservableObject {
+    static let shared = JobCenter()
+
+    /// Reports a step ("Making the clip…") and its progress (0…1, or nil if unknown). Safe to call from any thread.
+    typealias Report = @Sendable (String, Double?) -> Void
+    /// The work itself. Returns what to show when it's done ("Scheduled for Tue, Dec 2").
+    /// It may run again after a failure, so it should skip steps that already finished.
+    typealias Work = @MainActor (_ report: @escaping Report) async throws -> String
+
+    enum State: Equatable { case waiting, running, paused, failed(String), done(String) }
+
+    struct Job: Identifiable, Equatable {
+        let id = UUID()
+        let title: String
+        /// The clip this job is for, so its editor can show it's saving.
+        let clipID: UUID?
+        var state: State = .waiting
+        var step = "Waiting…"
+        var progress: Double?
+    }
+
+    @Published private(set) var jobs: [Job] = []
+    private var works: [UUID: Work] = [:]
+    private var running = false
+    private var inBackground = false
+    private var leftDuringRun = false
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                JobCenter.shared.inBackground = true
+                if JobCenter.shared.running { JobCenter.shared.leftDuringRun = true }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                let center = JobCenter.shared
+                center.inBackground = false
+                for i in center.jobs.indices where center.jobs[i].state == .paused {
+                    center.jobs[i].state = .waiting
+                    center.jobs[i].step = "Starting again…"
+                }
+                center.runNext()
+            }
+        }
+    }
+
+    /// Adds a job to the line and starts it as soon as it's its turn.
+    func add(_ title: String, clipID: UUID? = nil, work: @escaping Work) {
+        let job = Job(title: title.isEmpty ? "Untitled" : title, clipID: clipID)
+        jobs.append(job)
+        works[job.id] = work
+        runNext()
+    }
+
+    /// True while a clip has a job waiting or running (so it isn't edited or scheduled twice).
+    func isBusy(_ clipID: UUID) -> Bool {
+        jobs.contains { $0.clipID == clipID && ($0.state == .waiting || $0.state == .running || $0.state == .paused) }
+    }
+
+    func retry(_ id: UUID) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+        jobs[i].state = .waiting
+        jobs[i].step = "Trying again…"
+        jobs[i].progress = nil
+        runNext()
+    }
+
+    func dismiss(_ id: UUID) {
+        jobs.removeAll { $0.id == id }
+        works[id] = nil
+    }
+
+    /// The job the bar shows: the running one, else a failure to deal with, else the next in line, else the last finished.
+    var current: Job? {
+        jobs.first { $0.state == .running }
+            ?? jobs.first { if case .failed = $0.state { return true } else { return false } }
+            ?? jobs.first { $0.state == .paused || $0.state == .waiting }
+            ?? jobs.last
+    }
+
+    var waitingCount: Int { jobs.filter { $0.state == .waiting || $0.state == .paused }.count }
+
+    private func runNext() {
+        guard !running, !inBackground,
+              let i = jobs.firstIndex(where: { $0.state == .waiting }),
+              let work = works[jobs[i].id] else { return }
+        let id = jobs[i].id
+        let title = jobs[i].title
+        running = true
+        leftDuringRun = false
+        jobs[i].state = .running
+        jobs[i].step = "Starting…"
+        let report: Report = { step, progress in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { JobCenter.shared.update(id, step: step, progress: progress) }
+            }
+        }
+        Task {
+            var outcome: Result<String, Error>
+            do {
+                let message = try await BackgroundWork.run("Clip Studio: \(title)") { try await work(report) }
+                outcome = .success(message)
+            } catch {
+                outcome = .failure(error)
+            }
+            finish(id, outcome)
+        }
+    }
+
+    private func update(_ id: UUID, step: String, progress: Double?) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].state == .running else { return }
+        jobs[i].step = step
+        jobs[i].progress = progress
+    }
+
+    private func finish(_ id: UUID, _ outcome: Result<String, Error>) {
+        running = false
+        if let i = jobs.firstIndex(where: { $0.id == id }) {
+            jobs[i].progress = nil
+            switch outcome {
+            case .success(let message):
+                jobs[i].state = .done(message)
+                works[id] = nil
+                // Show "done" for a few seconds, then clear it.
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    if let j = self.jobs.firstIndex(where: { $0.id == id }), case .done = self.jobs[j].state {
+                        self.jobs.remove(at: j)
+                    }
+                }
+            case .failure(let error):
+                if leftDuringRun || inBackground {
+                    // iOS stopped the work when the app went to the background: pick it up again on return.
+                    jobs[i].state = inBackground ? .paused : .waiting
+                    jobs[i].step = "Paused while Clip Studio was in the background"
+                } else {
+                    jobs[i].state = .failed(error.localizedDescription)
+                    jobs[i].step = error.localizedDescription
+                }
+            }
+        }
+        leftDuringRun = false
+        runNext()
+    }
+}
+
+/// The thin bar pinned to the top of every tab while something is saving.
+struct JobBanner: View {
+    @ObservedObject private var center = JobCenter.shared
+
+    var body: some View {
+        Group {
+            if let job = center.current {
+                bar(job)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: center.current?.id)
+    }
+
+    private func bar(_ job: JobCenter.Job) -> some View {
+        let failed: Bool = { if case .failed = job.state { return true } else { return false } }()
+        let doneMessage: String? = { if case .done(let m) = job.state { return m } else { return nil } }()
+        return VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                Group {
+                    if failed {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    } else if doneMessage != nil {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    } else if job.state == .running {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "pause.circle").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(job.title).font(.caption.weight(.semibold)).lineLimit(1)
+                    Text(doneMessage ?? (failed ? "Couldn't finish: \(job.step)" : stepText(job)))
+                        .font(.caption2)
+                        .foregroundStyle(failed ? .red : .secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                if center.waitingCount > 0, !failed {
+                    Text("+\(center.waitingCount) waiting").font(.caption2).foregroundStyle(.secondary)
+                }
+                if failed {
+                    Button("Try again") { center.retry(job.id) }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderless)
+                    Button { center.dismiss(job.id) } label: {
+                        Image(systemName: "xmark").font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    .tint(.secondary)
+                    .accessibilityLabel("Dismiss")
+                }
+            }
+            if job.state == .running, let p = job.progress {
+                ProgressView(value: p).tint(Theme.accent)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(failed ? AnyShapeStyle(Color.red.opacity(0.15)) : AnyShapeStyle(.bar))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func stepText(_ job: JobCenter.Job) -> String {
+        if let p = job.progress { return "\(job.step) \(Int((p * 100).rounded()))%" }
+        return job.step
+    }
+}
+
+/// Remembers which steps of a job already finished, so "Try again" picks up where it stopped
+/// (and never puts the same post on the calendar twice).
+final class JobMemo: @unchecked Sendable {
+    var file: URL?
+    var media: [(key: String, type: String)] = []
+    var extras: [(key: String, type: String)]?
+    var postID: String?
+}
+
+enum PostJobs {
+    static func whenText(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
+    }
+
+    /// Makes a clip (unless it's already made), uploads it with any carousel items, puts it on the
+    /// calendar, then posts it now or moves other posts back if asked.
+    static func scheduleClip(_ clip: ClipSuggestion, analysis: VideoAnalysis, posts: PostsStore, at when: Date,
+                             autoPost: Bool, youtube: Bool, youtubeTitle: String,
+                             now: PostNowTarget? = nil, pushBack: Bool = false) -> JobCenter.Work {
+        let memo = JobMemo()
+        return { report in
+            if memo.file == nil || !FileManager.default.fileExists(atPath: memo.file!.path) {
+                if let done = clip.renderedURL, FileManager.default.fileExists(atPath: done.path) {
+                    memo.file = done
+                } else {
+                    report("Making the clip…", 0)
+                    memo.file = try await ClipRenderer.render(clip: clip, analysis: analysis) { p in
+                        report("Making the clip…", p)
+                    }
+                }
+            }
+            if memo.extras == nil {
+                memo.extras = clip.carousel.isEmpty ? [] : try await ExtraMedia.upload(clip.carousel) { step, p in
+                    report(step, p)
+                }
+            }
+            if memo.postID == nil {
+                report("Uploading…", nil)
+                memo.postID = try await posts.schedule(file: memo.file!, clip: clip, at: when, autoPost: autoPost,
+                                                       youtube: youtube, youtubeTitle: youtubeTitle,
+                                                       extraMedia: memo.extras ?? [], sourceAssetID: analysis.sourceAssetID)
+            }
+            return try await finish(memo.postID!, posts: posts, when: when, now: now, pushBack: pushBack, report: report)
+        }
+    }
+
+    /// Posting now, or moving the other posts back, once the post is on the calendar.
+    static func finish(_ id: String, posts: PostsStore, when: Date, now: PostNowTarget?, pushBack: Bool,
+                       report: JobCenter.Report) async throws -> String {
+        switch now {
+        case .instagram:
+            report("Sending to Instagram…", nil)
+            try await posts.postNow(id: id, instagram: true, youtube: false)
+            return "Posting to Instagram now"
+        case .youtube:
+            report("Sending to YouTube…", nil)
+            try await posts.postNow(id: id, instagram: false, youtube: true)
+            return "Posting to YouTube now"
+        case nil:
+            if pushBack {
+                report("Moving the other posts back…", nil)
+                await posts.pushBackAfterScheduling(true, day: when, newID: id)
+            }
+            return "Scheduled for \(whenText(when))"
+        }
+    }
+}

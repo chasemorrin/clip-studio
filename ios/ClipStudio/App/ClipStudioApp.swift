@@ -63,6 +63,8 @@ struct MainTabs: View {
             if open { tab = 0; ideaLink.openClips = false }
         }
         // Tapping the home-screen widget opens the Calendar.
+        // Clips saving in the background: a bar pinned to the top of every tab.
+        .safeAreaInset(edge: .top, spacing: 0) { JobBanner() }
         .onOpenURL { url in
             if url.scheme == "clipstudio", url.host() == "calendar" { tab = 1 }
             // Shared from Photos: the Clips tab picks it up.

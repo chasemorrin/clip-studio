@@ -139,7 +139,7 @@ struct ManualPostView: View {
             if let finished {
                 Section {
                     Label(finished, systemImage: "checkmark.circle.fill").foregroundStyle(Theme.accent)
-                    Text("Check its progress in the Calendar tab.").font(.footnote).foregroundStyle(.secondary)
+                    Text("When it's done, it shows on the Calendar tab.").font(.footnote).foregroundStyle(.secondary)
                 }
             } else {
                 Section("Title") {
@@ -204,55 +204,45 @@ struct ManualPostView: View {
         }
     }
 
+    /// Hands the uploads and scheduling to the background job line; the bar at the top shows progress.
     private func run(now: PostNowTarget?) async {
         error = nil
-        await BackgroundWork.run("Scheduling post") { await upload(now: now) }
-        working = nil
-    }
-
-    private func upload(now: PostNowTarget?) async {
-        var media: [(key: String, type: String)] = []
-        do {
-            for (i, item) in items.enumerated() {
+        let items = self.items, posts = self.posts
+        let name = title.isEmpty ? "Untitled post" : title
+        let fullCaption = DefaultHashtags.caption(caption, tags: hashtags)
+        let format = self.format, when = self.when
+        let ig = instagramConnected && autoPost, yt = toYouTube
+        let ytTitle = YouTubeText.title(youtubeTitle.isEmpty ? name : youtubeTitle, tags: DefaultHashtags.parse(youtubeTags))
+        let ytDescription = DefaultHashtags.caption(caption, tags: youtubeTags)
+        let pushBack = now == nil && self.pushBack
+        let memo = JobMemo()
+        JobCenter.shared.add(name) { report in
+            // Upload each item once (a retry skips the ones already uploaded).
+            for (i, item) in items.enumerated() where i >= memo.media.count {
                 let label = items.count > 1 ? " \(i + 1) of \(items.count)" : ""
                 if let url = item.videoURL {
-                    working = "Preparing video\(label)…"
-                    progress = 0
-                    let file = try await ClipRenderer.renderAsIs(source: url) { p in
-                        Task { @MainActor in progress = p }
-                    }
-                    working = "Uploading\(label)…"
-                    progress = nil
-                    media.append(try await APIClient.shared.upload(file: file, contentType: "video/mp4"))
+                    report("Preparing video\(label)…", 0)
+                    let file = try await ClipRenderer.renderAsIs(source: url) { p in report("Preparing video\(label)…", p) }
+                    report("Uploading\(label)…", nil)
+                    memo.media.append(try await APIClient.shared.upload(file: file, contentType: "video/mp4"))
                     try? FileManager.default.removeItem(at: file)
                 } else if let image = item.image {
-                    working = "Uploading\(label)…"
-                    progress = nil
+                    report("Uploading\(label)…", nil)
                     guard let data = ClipRenderer.instagramJPEG(from: image) else { continue }
                     let file = FileManager.default.temporaryDirectory.appendingPathComponent("photo-\(UUID().uuidString.prefix(8)).jpg")
                     try data.write(to: file)
-                    media.append(try await APIClient.shared.upload(file: file, contentType: "image/jpeg"))
+                    memo.media.append(try await APIClient.shared.upload(file: file, contentType: "image/jpeg"))
                     try? FileManager.default.removeItem(at: file)
                 }
             }
-            working = now == .instagram ? "Sending to Instagram…" : now == .youtube ? "Sending to YouTube…" : "Scheduling…"
-            let name = title.isEmpty ? "Untitled post" : title
-            let id = try await posts.create(title: name, caption: DefaultHashtags.caption(caption, tags: hashtags), format: format,
-                                            media: media, at: when, autoPost: instagramConnected && autoPost,
-                                            youtube: toYouTube, youtubeTitle: YouTubeText.title(youtubeTitle.isEmpty ? name : youtubeTitle,
-                                                                           tags: DefaultHashtags.parse(youtubeTags)),
-                                            youtubeDescription: DefaultHashtags.caption(caption, tags: youtubeTags))
-            switch now {
-            case .instagram: try await posts.postNow(id: id, instagram: true, youtube: false)
-            case .youtube: try await posts.postNow(id: id, instagram: false, youtube: true)
-            case nil: await posts.pushBackAfterScheduling(pushBack, day: when, newID: id)
+            if memo.postID == nil {
+                report("Scheduling…", nil)
+                memo.postID = try await posts.create(title: name, caption: fullCaption, format: format,
+                                                     media: memo.media, at: when, autoPost: ig,
+                                                     youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription)
             }
-            finished = now == .instagram ? "Posting to Instagram now"
-                : now == .youtube ? "Posting to YouTube now"
-                : "Scheduled for \(when.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))"
-        } catch {
-            self.error = error.localizedDescription
+            return try await PostJobs.finish(memo.postID!, posts: posts, when: when, now: now, pushBack: pushBack, report: report)
         }
-        working = nil
+        finished = "Saving in the background. Watch the bar at the top; you can keep using the app."
     }
 }

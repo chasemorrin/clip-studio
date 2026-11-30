@@ -36,10 +36,15 @@ struct ScheduleSheet: View {
                 WhenSection(when: $when, nextSlot: nextSlot)
                 PushBackSection(day: when, excluding: IdeaLink.shared.idea?.id, isOn: $pushBack)
                 InstagramPostSection(autoPost: $autoPost, busy: working != nil,
-                                     postNow: { Task { await schedule(now: .instagram) } }, captionText: clip.fullCaption)
+                                     postNow: { schedule(now: .instagram) }, captionText: clip.fullCaption)
                 YouTubeOptionsSection(isOn: $youtube, title: $youtubeTitle, busy: working != nil,
-                                      postNow: { Task { await schedule(now: .youtube) } }, hashtags: $youtubeTags,
+                                      postNow: { schedule(now: .youtube) }, hashtags: $youtubeTags,
                                       compact: true)
+                Section {
+                    Label("This closes right away and saves in the background. Watch the bar at the top.",
+                          systemImage: "arrow.up.circle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if !clip.carousel.isEmpty {
                     Section {
                         Label("Carousel of \(clip.carousel.count + 1) on Instagram. YouTube gets just the clip.",
@@ -56,7 +61,7 @@ struct ScheduleSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working != nil) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Schedule") { Task { await schedule() } }.disabled(working != nil)
+                    Button("Schedule") { schedule() }.disabled(working != nil)
                 }
             }
             .interactiveDismissDisabled(working != nil)
@@ -77,58 +82,20 @@ struct ScheduleSheet: View {
         }
     }
 
-    private func schedule(now: PostNowTarget? = nil) async {
+    /// Hands the work to the background job line and closes right away; the bar at the top shows progress.
+    private func schedule(now: PostNowTarget? = nil) {
         error = nil
-        await BackgroundWork.run("Scheduling post") { await doSchedule(now: now) }
-    }
-
-    private func doSchedule(now: PostNowTarget?) async {
-        do {
-            let file: URL
-            if let done = clip.renderedURL, FileManager.default.fileExists(atPath: done.path) {
-                file = done
-            } else {
-                working = "Making the clip…"
-                progress = 0
-                file = try await ClipRenderer.render(clip: clip, analysis: analysis) { p in
-                    Task { @MainActor in progress = p }
-                }
-                clip.renderedURL = file
-            }
-            var extras: [(key: String, type: String)] = []
-            if !clip.carousel.isEmpty {
-                extras = try await ExtraMedia.upload(clip.carousel) { label, p in
-                    working = label
-                    progress = p
-                }
-            }
-            working = "Uploading…"
-            progress = nil
-            let ytTags = DefaultHashtags.parse(youtubeTags)
-            clip.youtubeHashtags = ytTags == clip.hashtags ? nil : ytTags
-            let id = try await posts.schedule(file: file, clip: clip, at: when, autoPost: instagramConnected && autoPost,
-                                              youtube: toYouTube, youtubeTitle: YouTubeText.title(youtubeTitle, tags: ytTags),
-                                              extraMedia: extras, sourceAssetID: analysis.sourceAssetID)
-            clip.youtubeTitle = youtubeTitle == clip.title ? nil : youtubeTitle
-            switch now {
-            case .instagram:
-                working = "Sending to Instagram…"
-                try await posts.postNow(id: id, instagram: true, youtube: false)
-            case .youtube:
-                working = "Sending to YouTube…"
-                try await posts.postNow(id: id, instagram: false, youtube: true)
-            case nil:
-                if pushBack {
-                    working = "Moving the other posts back…"
-                    await posts.pushBackAfterScheduling(true, day: when, newID: id)
-                }
-            }
-            clip.scheduledFor = when
-            dismiss()
-        } catch {
-            self.error = error.localizedDescription
-            working = nil
-        }
+        let ytTags = DefaultHashtags.parse(youtubeTags)
+        clip.youtubeHashtags = ytTags == clip.hashtags ? nil : ytTags
+        clip.youtubeTitle = youtubeTitle == clip.title ? nil : youtubeTitle
+        let snapshot = clip
+        let work = PostJobs.scheduleClip(snapshot, analysis: analysis, posts: posts, at: when,
+                                         autoPost: instagramConnected && autoPost, youtube: toYouTube,
+                                         youtubeTitle: YouTubeText.title(youtubeTitle, tags: ytTags),
+                                         now: now, pushBack: now == nil && pushBack)
+        JobCenter.shared.add(snapshot.title, clipID: snapshot.id, work: work)
+        clip.scheduledFor = when
+        dismiss()
     }
 }
 
@@ -480,7 +447,7 @@ struct BatchScheduleSheet: View {
             Form {
                 if pending.isEmpty {
                     Section {
-                        Text(done > 0 ? "All \(done) clips are scheduled." : "Turn on \"Keep this clip\" for the clips you want, then come back here.")
+                        Text(done > 0 ? "All \(done) clips are scheduled." : "Star the clips you want, then come back here.")
                     }
                 } else {
                     Section {
@@ -500,7 +467,7 @@ struct BatchScheduleSheet: View {
                             .padding(.vertical, 2)
                         }
                     } header: {
-                        Text("\(pending.count) kept clips")
+                        Text("\(pending.count) starred clips")
                     } footer: {
                         Text("Each clip gets its own open posting day. Change your posting days and time in Settings.")
                     }
@@ -523,7 +490,7 @@ struct BatchScheduleSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(pending.isEmpty ? "Done" : "Cancel") { dismiss() }.disabled(working != nil) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Schedule \(pending.count)") { Task { await run() } }
+                    Button("Schedule \(pending.count)") { run() }
                         .disabled(working != nil || pending.isEmpty)
                 }
             }
@@ -543,50 +510,21 @@ struct BatchScheduleSheet: View {
         Binding(get: { times[id] ?? Date().addingTimeInterval(3600) }, set: { times[id] = $0 })
     }
 
-    private func run() async {
+    /// Adds one background job per clip and closes; the bar at the top shows progress.
+    private func run() {
         error = nil
-        await BackgroundWork.run("Scheduling clips") { await runBatch() }
-    }
-
-    private func runBatch() async {
-        let batch = pending
-        for (n, c) in batch.enumerated() {
+        for c in pending {
             guard let i = model.clips.firstIndex(where: { $0.id == c.id }) else { continue }
-            let label = "Clip \(n + 1) of \(batch.count), \(c.title)"
-            do {
-                var file = model.clips[i].renderedURL
-                if file == nil || !FileManager.default.fileExists(atPath: file!.path) {
-                    working = "\(label): making the clip…"
-                    progress = 0
-                    file = try await ClipRenderer.render(clip: model.clips[i], analysis: analysis) { p in
-                        Task { @MainActor in progress = p }
-                    }
-                    model.clips[i].renderedURL = file
-                }
-                var extras: [(key: String, type: String)] = []
-                if !model.clips[i].carousel.isEmpty {
-                    extras = try await ExtraMedia.upload(model.clips[i].carousel) { step, p in
-                        working = "\(label): \(step)"
-                        progress = p
-                    }
-                }
-                working = "\(label): uploading…"
-                progress = nil
-                let when = times[c.id] ?? Date().addingTimeInterval(3600)
-                let clip = model.clips[i]
-                let ytTitle = YouTubeText.title(clip.youtubeTitle ?? clip.title, tags: clip.youtubeHashtags ?? clip.hashtags)
-                try await posts.schedule(file: file!, clip: clip, at: when, autoPost: autoPost && instagramConnected,
-                                         youtube: youtube && session.youtubeChannel != nil, youtubeTitle: ytTitle,
-                                         extraMedia: extras, sourceAssetID: analysis.sourceAssetID)
-                model.clips[i].scheduledFor = when
-                done += 1
-            } catch {
-                self.error = "\(c.title): \(error.localizedDescription) The clips before it are scheduled."
-                working = nil
-                return
-            }
+            let clip = model.clips[i]
+            let when = times[c.id] ?? Date().addingTimeInterval(3600)
+            let ytTitle = YouTubeText.title(clip.youtubeTitle ?? clip.title, tags: clip.youtubeHashtags ?? clip.hashtags)
+            JobCenter.shared.add(clip.title, clipID: clip.id,
+                                 work: PostJobs.scheduleClip(clip, analysis: analysis, posts: posts, at: when,
+                                                             autoPost: autoPost && instagramConnected,
+                                                             youtube: youtube && session.youtubeChannel != nil,
+                                                             youtubeTitle: ytTitle))
+            model.clips[i].scheduledFor = when
         }
-        working = nil
         dismiss()
     }
 }

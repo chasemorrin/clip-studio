@@ -82,7 +82,7 @@ struct ClipEditorView: View {
     var onSaveToPost: ((URL, ClipSuggestion) async throws -> Void)? = nil
 
     @StateObject private var looper = LoopingPlayer()
-    @State private var savingToPost = false
+    @ObservedObject private var jobs = JobCenter.shared
     @State private var savedToPost = false
     @State private var rendering = false
     @State private var renderProgress = 0.0
@@ -206,10 +206,6 @@ struct ClipEditorView: View {
             .padding()
         }
         .scrollDismissesKeyboard(.interactively)
-        .workingOverlay(savingToPost ? (rendering ? "Making the new version…" : "Saving to the post…") : nil,
-                        progress: savingToPost && rendering ? renderProgress : nil)
-        .interactiveDismissDisabled(savingToPost)
-        .navigationBarBackButtonHidden(savingToPost)
         .navigationTitle(clip.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -411,31 +407,31 @@ struct ClipEditorView: View {
         }
         if let onSaveToPost, !rendering {
             Button {
-                Task { await saveToPost(onSaveToPost) }
+                saveToPost(onSaveToPost)
             } label: {
-                Label(savingToPost ? "Saving…" : savedToPost ? "Saved to the post" : "Save changes to this post",
+                Label(jobs.isBusy(clip.id) ? "Saving…" : savedToPost ? "Sent to save" : "Save changes to this post",
                       systemImage: savedToPost ? "checkmark" : "square.and.arrow.up.on.square")
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(savingToPost || savedToPost)
+            .disabled(jobs.isBusy(clip.id) || savedToPost)
         } else if !rendering {
             Button {
                 looper.pause()
                 showSchedule = true
             } label: {
-                Label(clip.scheduledFor == nil ? "Schedule your post…" : "Schedule again…", systemImage: "calendar.badge.plus")
+                Label(jobs.isBusy(clip.id) ? "Saving in the background…"
+                      : clip.scheduledFor == nil ? "Schedule your post…" : "Schedule again…", systemImage: "calendar.badge.plus")
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
+            .disabled(jobs.isBusy(clip.id))
         }
-        if rendering && !savingToPost {
+        if rendering {
             VStack(alignment: .leading, spacing: 6) {
                 ProgressView(value: renderProgress)
                 Text("Making the clip…").font(.footnote).foregroundStyle(.secondary)
             }
-        } else if rendering {
-            EmptyView()
         } else if let output {
             VStack(spacing: 10) {
                 Button {
@@ -470,23 +466,28 @@ struct ClipEditorView: View {
         }
     }
 
-    private func saveToPost(_ save: (URL, ClipSuggestion) async throws -> Void) async {
-        savingToPost = true
-        defer { savingToPost = false }
-        await BackgroundWork.run("Saving clip") { await doSaveToPost(save) }
-    }
-
-    private func doSaveToPost(_ save: (URL, ClipSuggestion) async throws -> Void) async {
-        if output == nil || !FileManager.default.fileExists(atPath: output!.path) { await render() }
-        guard let file = output else { return }
-        do {
-            message = "Uploading the new version…"
-            try await save(file, clip)
-            savedToPost = true
-            message = "Saved. The new version replaces the scheduled one."
-        } catch {
-            message = error.localizedDescription
+    /// Hands making and uploading the new version to the background job line; the bar at the top shows progress.
+    private func saveToPost(_ save: @escaping (URL, ClipSuggestion) async throws -> Void) {
+        looper.pause()
+        var snapshot = clip
+        snapshot.framing = framingBinding.wrappedValue
+        let analysis = self.analysis
+        let ready = output.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+        let memo = JobMemo()
+        memo.file = ready
+        JobCenter.shared.add(snapshot.title, clipID: snapshot.id) { report in
+            if memo.file == nil || !FileManager.default.fileExists(atPath: memo.file!.path) {
+                report("Making the new version…", 0)
+                memo.file = try await ClipRenderer.render(clip: snapshot, analysis: analysis) { p in
+                    report("Making the new version…", p)
+                }
+            }
+            report("Saving to the post…", nil)
+            try await save(memo.file!, snapshot)
+            return "Saved. The new version replaces the scheduled one."
         }
+        savedToPost = true
+        message = "Saving in the background. Watch the bar at the top; you can keep using the app."
     }
 
     private func render() async {
