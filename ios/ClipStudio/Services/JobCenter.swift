@@ -21,6 +21,8 @@ final class JobCenter: ObservableObject {
         let title: String
         /// The clip this job is for, so its editor can show it's saving.
         let clipID: UUID?
+        /// The scheduled post whose video this job replaces, so its page can show it's saving.
+        var postID: String? = nil
         var state: State = .waiting
         var step = "Waiting…"
         var progress: Double?
@@ -53,8 +55,8 @@ final class JobCenter: ObservableObject {
     }
 
     /// Adds a job to the line and starts it as soon as it's its turn.
-    func add(_ title: String, clipID: UUID? = nil, work: @escaping Work) {
-        let job = Job(title: title.isEmpty ? "Untitled" : title, clipID: clipID)
+    func add(_ title: String, clipID: UUID? = nil, postID: String? = nil, work: @escaping Work) {
+        let job = Job(title: title.isEmpty ? "Untitled" : title, clipID: clipID, postID: postID)
         jobs.append(job)
         works[job.id] = work
         runNext()
@@ -63,6 +65,11 @@ final class JobCenter: ObservableObject {
     /// True while a clip has a job waiting or running (so it isn't edited or scheduled twice).
     func isBusy(_ clipID: UUID) -> Bool {
         jobs.contains { $0.clipID == clipID && ($0.state == .waiting || $0.state == .running || $0.state == .paused) }
+    }
+
+    /// True while a new video for this post is still being made or uploaded.
+    func isReplacingMedia(_ postID: String) -> Bool {
+        jobs.contains { $0.postID == postID && ($0.state == .waiting || $0.state == .running || $0.state == .paused) }
     }
 
     func retry(_ id: UUID) {
@@ -163,10 +170,32 @@ final class CalendarLink: ObservableObject {
 extension View {
     /// Puts the saving bar above this screen (pushing it down, never covering it).
     /// Used on the tabs and on every sheet, so the bar is never hidden behind a screen.
-    func withJobBanner() -> some View {
+    func withJobBanner() -> some View { modifier(JobBannerHost()) }
+}
+
+/// Slides the bar in and out and moves the screen with it. It waits half a second before
+/// appearing, so it doesn't fight a screen that's closing at the same moment.
+private struct JobBannerHost: ViewModifier {
+    @ObservedObject private var center = JobCenter.shared
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
         VStack(spacing: 0) {
-            JobBanner()
-            self
+            if shown {
+                JobBanner()
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            content
+        }
+        .onChange(of: center.current != nil, initial: true) { _, has in
+            Task { @MainActor in
+                if has {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard center.current != nil else { return }
+                }
+                guard shown != has else { return }
+                withAnimation(.easeInOut(duration: 0.35)) { shown = has }
+            }
         }
     }
 }
@@ -176,13 +205,10 @@ struct JobBanner: View {
     @ObservedObject private var center = JobCenter.shared
 
     var body: some View {
-        Group {
-            if let job = center.current {
-                bar(job)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
+        if let job = center.current {
+            bar(job)
+                .animation(.easeInOut(duration: 0.2), value: job.state)
         }
-        .animation(.easeInOut(duration: 0.25), value: center.current?.id)
     }
 
     private func bar(_ job: JobCenter.Job) -> some View {

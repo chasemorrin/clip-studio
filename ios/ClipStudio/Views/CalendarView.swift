@@ -384,6 +384,7 @@ struct StatusPill: View {
 }
 
 struct PostEditSheet: View {
+    @ObservedObject private var jobs = JobCenter.shared
     let post: Post
     @EnvironmentObject var posts: PostsStore
     @EnvironmentObject var session: SessionStore
@@ -421,8 +422,22 @@ struct PostEditSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    PostMediaPreview(post: current, files: $previewFiles)
+                    if jobs.isReplacingMedia(current.id) {
+                        // The new version is still being made: don't show the old one.
+                        VStack(spacing: 10) {
+                            ProgressView()
+                            Text("Saving the new version…").font(.footnote.weight(.semibold))
+                            Text("It shows here when it's ready.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 260)
+                        .background(Color.black.opacity(0.25))
                         .listRowInsets(EdgeInsets())
+                        .transition(.opacity)
+                    } else {
+                        PostMediaPreview(post: current, files: $previewFiles)
+                            .listRowInsets(EdgeInsets())
+                            .transition(.opacity)
+                    }
                     if current.isEditable, current.media.count == 1, current.media.first?.isVideo == true {
                         NavigationLink {
                             ClipReeditView(post: current, plan: current.plan)
@@ -717,7 +732,7 @@ struct ClipReeditView: View {
                         Text("Editing the scheduled video. Its on-screen text is already part of the picture.")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.top, 6)
                     }
-                    ClipEditorView(clip: $clip, analysis: analysis) { file, edited in
+                    ClipEditorView(clip: $clip, analysis: analysis, postID: post.id) { file, edited in
                         let latest = posts.posts.first { $0.id == post.id } ?? post
                         try await posts.replaceClip(latest, file: file, clip: edited, sourceAssetID: plan?.assetId)
                     }
