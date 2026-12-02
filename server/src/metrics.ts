@@ -9,11 +9,12 @@ import { YtAccount, YtError, accessToken, analyticsBase, apiBase, gFetch } from 
 /** Hours after posting when an item is checked. */
 export const CHECK_AT_HOURS = [1, 24, 72, 168, 336, 504, 720];
 /** Items checked per 5-minute run (each uses a handful of requests; Workers allow 50 per run). */
-const PER_RUN = 5;
+const PER_RUN = 4;
 
 export interface Snapshot {
   views?: number | null; reach?: number | null; likes?: number | null; comments?: number | null;
   saves?: number | null; shares?: number | null; avg_watch_sec?: number | null; watch_pct?: number | null; skip_rate?: number | null;
+  follows?: number | null; profile_visits?: number | null; subs_gained?: number | null; subs_lost?: number | null;
 }
 
 interface Row {
@@ -48,7 +49,114 @@ export async function runMetrics(env: Env): Promise<number> {
     await env.DB.prepare("UPDATE items SET metrics_checks = ?, metrics_next_at = ? WHERE id = ?")
       .bind(checks, nextHours == null ? null : postedAt(row) + nextHours * 3600, row.id).run();
   }
+  await runAudience(env, 1);
   return results.length;
+}
+
+/* ---------- the account as a whole: followers and subscribers ---------- */
+
+const AUDIENCE_EVERY = 6 * 3600;
+const dayKey = (d: Date) => d.toISOString().slice(0, 10);
+
+/** Every 6 hours per account: total followers / subscribers and new ones per day (last 30 days). */
+export async function runAudience(env: Env, limit = 2): Promise<number> {
+  const due = nowSec() - AUDIENCE_EVERY;
+  const { results: ig } = await env.DB.prepare(
+    `SELECT a.* FROM ig_accounts a LEFT JOIN audience d ON d.user_id = a.user_id AND d.platform = 'instagram'
+     WHERE d.fetched_at IS NULL OR d.fetched_at < ? LIMIT ?`
+  ).bind(due, limit).all<IgAccount>();
+  for (const acct of ig) {
+    try { await instagramAudience(env, acct); } catch (e) { console.log("audience ig", String(e)); }
+    await markAudience(env, acct.user_id, "instagram");
+  }
+  const { results: yt } = await env.DB.prepare(
+    `SELECT a.* FROM yt_accounts a LEFT JOIN audience d ON d.user_id = a.user_id AND d.platform = 'youtube'
+     WHERE d.fetched_at IS NULL OR d.fetched_at < ? LIMIT ?`
+  ).bind(due, limit).all<YtAccount & { scopes: string | null }>();
+  for (const acct of yt) {
+    try { await youtubeAudience(env, acct); } catch (e) { console.log("audience yt", String(e)); }
+    await markAudience(env, acct.user_id, "youtube");
+  }
+  return ig.length + yt.length;
+}
+
+async function markAudience(env: Env, uid: string, platform: string, total?: number | null) {
+  if (total !== undefined) {
+    await env.DB.prepare(
+      `INSERT INTO audience (user_id, platform, total, fetched_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id, platform) DO UPDATE SET total = excluded.total, fetched_at = excluded.fetched_at`
+    ).bind(uid, platform, total, nowSec()).run();
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO audience (user_id, platform, total, fetched_at) VALUES (?, ?, NULL, ?)
+       ON CONFLICT(user_id, platform) DO UPDATE SET fetched_at = excluded.fetched_at`
+    ).bind(uid, platform, nowSec()).run();
+  }
+}
+
+async function saveDay(env: Env, uid: string, platform: string, day: string, gained: number | null) {
+  await env.DB.prepare(
+    `INSERT INTO audience_days (user_id, platform, day, gained) VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, platform, day) DO UPDATE SET gained = excluded.gained`
+  ).bind(uid, platform, day, gained).run();
+}
+
+async function instagramAudience(env: Env, acct: IgAccount) {
+  const base = `${hostFor(env, acct)}/${env.IG_API_VERSION}`;
+  const q = (p: Record<string, string>) => new URLSearchParams({ ...p, access_token: acct.access_token });
+  const me = await igFetch(`${base}/${acct.ig_user_id}?${q({ fields: "followers_count" })}`);
+  const total = num(me.followers_count);
+  // New followers per day (Instagram only reports this for accounts with 100+ followers).
+  try {
+    const since = Math.floor(Date.now() / 1000) - 29 * 86400;
+    const r = await igFetch(`${base}/${acct.ig_user_id}/insights?${q({ metric: "follower_count", period: "day", since: String(since) })}`);
+    for (const v of r.data?.[0]?.values || []) {
+      if (v.end_time && typeof v.value === "number") {
+        // end_time is the end of the day; the count belongs to the day before it.
+        await saveDay(env, acct.user_id, "instagram", dayKey(new Date(Date.parse(v.end_time) - 3600_000)), v.value);
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof IgError)) throw e;
+    await dayFromTotals(env, acct.user_id, "instagram", total);
+  }
+  await markAudience(env, acct.user_id, "instagram", total);
+}
+
+/** Without a daily count from the platform, estimate today's new followers from the change in the total. */
+async function dayFromTotals(env: Env, uid: string, platform: string, total: number | null) {
+  if (total == null) return;
+  const prev = await env.DB.prepare("SELECT total, fetched_at FROM audience WHERE user_id = ? AND platform = ?")
+    .bind(uid, platform).first<{ total: number | null; fetched_at: number }>();
+  if (prev?.total == null) return;
+  const today = dayKey(new Date());
+  const row = await env.DB.prepare("SELECT gained FROM audience_days WHERE user_id = ? AND platform = ? AND day = ?")
+    .bind(uid, platform, today).first<{ gained: number | null }>();
+  await saveDay(env, uid, platform, today, (row?.gained || 0) + (total - prev.total));
+}
+
+async function youtubeAudience(env: Env, acct: YtAccount & { scopes: string | null }) {
+  const token = await accessToken(env, acct);
+  const auth = { headers: { Authorization: `Bearer ${token}` } };
+  const { body: c } = await gFetch(`${apiBase(env)}/youtube/v3/channels?${new URLSearchParams({ part: "statistics", mine: "true" })}`, auth);
+  const st = c?.items?.[0]?.statistics;
+  const total = st && !st.hiddenSubscriberCount && st.subscriberCount != null ? Number(st.subscriberCount) : null;
+  if ((acct.scopes || "").includes("yt-analytics")) {
+    try {
+      const end = new Date(), start = new Date(Date.now() - 29 * 86400_000);
+      const { body: a } = await gFetch(`${analyticsBase(env)}/v2/reports?${new URLSearchParams({
+        ids: "channel==MINE", startDate: dayKey(start), endDate: dayKey(end),
+        metrics: "subscribersGained,subscribersLost", dimensions: "day", sort: "day",
+      })}`, auth);
+      for (const r of a?.rows || []) await saveDay(env, acct.user_id, "youtube", String(r[0]), Number(r[1] || 0) - Number(r[2] || 0));
+    } catch (e) {
+      if (!(e instanceof YtError)) throw e;
+      await dayFromTotals(env, acct.user_id, "youtube", total);
+    }
+  } else {
+    await dayFromTotals(env, acct.user_id, "youtube", total);
+  }
+  await markAudience(env, acct.user_id, "youtube", total);
 }
 
 /** Checks one item now (both platforms). Used by the cron and by "refresh" in the app. */
@@ -75,9 +183,11 @@ export async function loadRow(env: Env, uid: string, id: string): Promise<Row | 
 async function save(env: Env, row: Row, platform: string, age: number, s: Snapshot) {
   await env.DB.prepare(
     `INSERT OR REPLACE INTO metrics (item_id, user_id, platform, fetched_at, age_hours, views, reach, likes, comments, saves, shares,
-       avg_watch_sec, watch_pct, skip_rate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       avg_watch_sec, watch_pct, skip_rate, follows, profile_visits, subs_gained, subs_lost)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(row.id, row.user_id, platform, nowSec(), Math.round(age * 10) / 10, s.views ?? null, s.reach ?? null, s.likes ?? null,
-    s.comments ?? null, s.saves ?? null, s.shares ?? null, s.avg_watch_sec ?? null, s.watch_pct ?? null, s.skip_rate ?? null).run();
+    s.comments ?? null, s.saves ?? null, s.shares ?? null, s.avg_watch_sec ?? null, s.watch_pct ?? null, s.skip_rate ?? null,
+    s.follows ?? null, s.profile_visits ?? null, s.subs_gained ?? null, s.subs_lost ?? null).run();
 }
 
 async function saveComment(env: Env, row: Row, platform: string, c: { id: string; author?: string; text: string; likes?: number; at: number }) {
@@ -111,7 +221,8 @@ async function checkInstagram(env: Env, acct: IgAccount & { insights_error?: str
   const reels = media.media_product_type === "REELS";
   const sets = reels
     ? ["views,reach,likes,comments,saved,shares,ig_reels_avg_watch_time,reels_skip_rate", "views,reach,likes,comments,saved,shares"]
-    : ["views,reach,likes,comments,saved,shares", "reach,likes,comments,saved"];
+    // Photos and carousels also say how many people followed from the post (Instagram doesn't for reels).
+    : ["views,reach,likes,comments,saved,shares,follows,profile_visits", "views,reach,likes,comments,saved,shares", "reach,likes,comments,saved"];
   let insightsError: string | null = null;
   for (const metric of sets) {
     try {
@@ -124,6 +235,8 @@ async function checkInstagram(env: Env, acct: IgAccount & { insights_error?: str
       s.shares = r.shares ?? null;
       if (r.ig_reels_avg_watch_time != null) s.avg_watch_sec = Math.round(r.ig_reels_avg_watch_time / 100) / 10; // ms → s
       if (r.reels_skip_rate != null) s.skip_rate = r.reels_skip_rate;
+      if (r.follows != null) s.follows = r.follows;
+      if (r.profile_visits != null) s.profile_visits = r.profile_visits;
       insightsError = null;
       break;
     } catch (e) {
@@ -171,13 +284,15 @@ async function checkYouTube(env: Env, acct: YtAccount & { scopes: string | null;
       const today = new Date().toISOString().slice(0, 10);
       const { body: a } = await gFetch(`${analyticsBase(env)}/v2/reports?${new URLSearchParams({
         ids: "channel==MINE", startDate: "2020-01-01", endDate: today,
-        metrics: "averageViewDuration,averageViewPercentage,shares", filters: `video==${row.yt_video_id}`,
+        metrics: "averageViewDuration,averageViewPercentage,shares,subscribersGained,subscribersLost", filters: `video==${row.yt_video_id}`,
       })}`, auth);
       const r = a?.rows?.[0];
       if (r) {
         s.avg_watch_sec = toNum(r[0]);
         s.watch_pct = toNum(r[1]);
         s.shares = toNum(r[2]);
+        s.subs_gained = toNum(r[3]);
+        s.subs_lost = toNum(r[4]);
       }
     } catch (e) {
       analyticsError = e instanceof YtError ? e.message : String(e);

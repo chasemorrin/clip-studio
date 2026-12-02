@@ -318,6 +318,10 @@ try {
     const ig = m.find((x) => x.platform === "instagram"), yt = m.find((x) => x.platform === "youtube");
     assert.equal(ig.views, 1200); assert.equal(ig.saves, 15); assert.equal(ig.shares, 7); assert.equal(ig.avgWatchSec, 8.4); assert.equal(ig.skipRate, 32.5);
     assert.equal(yt.views, 530); assert.equal(yt.likes, 22); assert.equal(yt.watchPct, 76.2); assert.equal(yt.avgWatchSec, 11.5);
+    assert.equal(yt.subsGained, 6); assert.equal(yt.subsLost, 1);
+    // Followers and subscribers for the whole account.
+    assert.equal(r.audience.instagram.total, 812); assert.deepEqual(r.audience.instagram.days.map((d) => d.gained), [4, 9]);
+    assert.equal(r.audience.youtube.total, 340); assert.equal(r.audience.youtube.gained30, 7);
     const mine = r.comments.filter((c) => c.itemId === id);
     assert.equal(mine.length, 3); assert.equal(r.unseenComments >= 3, true);
     assert.ok(mine.some((c) => c.author === "jazzfan" && c.text === "That voicing!" && c.postTitle === "Solo, live"), JSON.stringify(mine));

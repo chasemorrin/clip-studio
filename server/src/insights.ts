@@ -15,6 +15,7 @@ interface ItemRow {
 interface MetricRow {
   item_id: string; platform: string; age_hours: number; views: number | null; reach: number | null; likes: number | null;
   comments: number | null; saves: number | null; shares: number | null; avg_watch_sec: number | null; watch_pct: number | null; skip_rate: number | null;
+  follows: number | null; profile_visits: number | null; subs_gained: number | null; subs_lost: number | null;
 }
 
 /** Posts whose latest results are at least 3 days old, with what each clip was like. */
@@ -36,6 +37,16 @@ async function dataset(env: Env, uid: string, timeZone: string) {
   ).bind(uid, ...ids).all<ItemRow>();
 
   const fmt = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "numeric", hour12: true });
+  const { results: igDays } = await env.DB.prepare(
+    "SELECT day, gained FROM audience_days WHERE user_id = ? AND platform = 'instagram'"
+  ).bind(uid).all<{ day: string; gained: number | null }>();
+  const gainedOn = new Map(igDays.map((d) => [d.day, d.gained]));
+  /** Instagram followers gained on the account the day a post went up and the day after. */
+  const followersAfter = (at: number) => {
+    const days = [0, 1].map((k) => new Date(at + k * 86400_000).toISOString().slice(0, 10));
+    const vals = days.map((d) => gainedOn.get(d));
+    return vals.some((v) => v == null) ? null : vals.reduce((a, v) => a! + (v || 0), 0);
+  };
   return items.map((it) => {
     let plan: any = null;
     try { plan = it.plan ? JSON.parse(it.plan) : null; } catch { /* ignore */ }
@@ -44,7 +55,8 @@ async function dataset(env: Env, uid: string, timeZone: string) {
     const results: Record<string, unknown> = {};
     for (const m of mature.get(it.id) || []) {
       const r: Record<string, unknown> = {};
-      for (const k of ["views", "reach", "likes", "comments", "saves", "shares", "avg_watch_sec", "watch_pct", "skip_rate"] as const) {
+      for (const k of ["views", "reach", "likes", "comments", "saves", "shares", "avg_watch_sec", "watch_pct", "skip_rate",
+        "follows", "profile_visits", "subs_gained", "subs_lost"] as const) {
         if (m[k] != null) r[k] = m[k];
       }
       r.days_after_posting = Math.round(m.age_hours / 24);
@@ -62,6 +74,7 @@ async function dataset(env: Env, uid: string, timeZone: string) {
       carousel_items: Array.isArray(media) && media.length > 1 ? media.length : null,
       caption: (it.caption || "").slice(0, 400),
       youtube_title: it.yt_title,
+      followers_gained_next_2_days: posted ? followersAfter(posted) : null,
       results,
     };
   });
@@ -82,7 +95,7 @@ export async function cachedInsights(env: Env, uid: string) {
 
 const SYSTEM = `You analyze a musician's short-form video results (Instagram Reels and YouTube Shorts) to find what works for their audience.
 You get one JSON object per post: what the clip was like (length, on-screen text and how long/where it showed, caption, when it was posted, carousel or not) and its results some days after posting.
-Compare posts against this creator's own typical results, not against the internet. Look at views and reach, but weigh saves, shares, comments, watch time, % watched and skip rate (lower is better) as signs the content landed.
+Compare posts against this creator's own typical results, not against the internet. The creator's top goal is GAINING FOLLOWERS AND SUBSCRIBERS: weigh "follows" (Instagram followers from a photo/carousel post), "subs_gained" (YouTube subscribers from a video) and "followers_gained_next_2_days" (Instagram followers gained on the account in the two days after a reel posted; an estimate, since Instagram doesn't count follows per reel) most heavily. Then views and reach, then saves, shares, comments, watch time, % watched and skip rate (lower is better) as signs the content landed.
 Be honest about sample size: with few posts, say patterns are early. Never invent numbers; cite real ones from the data.
 Reply with only a JSON object, no other text:
 {
@@ -93,6 +106,7 @@ Reply with only a JSON object, no other text:
   "length": "what clip lengths have done best",
   "timing": "which days and times have done best",
   "bestPosts": [ "title of a standout post", ... up to 3 ],
+  "followers": "what has brought the most new followers and subscribers, with numbers",
   "notesForSuggestions": "A compact paragraph (max 120 words) of concrete guidance for an AI that will write this creator's future on-screen text, captions and pick clip lengths. Only include what the data supports."
 }
 Give 3 to 6 findings.`;

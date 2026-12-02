@@ -52,7 +52,7 @@ export function start(port) {
     const bearer = (req.headers.authorization || "").replace(/^Bearer /, "");
     if (p === "/youtube/v3/channels") {
       if (!bearer.startsWith("ya29-")) return send(res, 401, { error: { message: "Invalid Credentials" } });
-      return send(res, 200, { items: [{ id: "UC123", snippet: { title: "Chase Morrin", customUrl: "@chasemorrin" } }] });
+      return send(res, 200, { items: [{ id: "UC123", snippet: { title: "Chase Morrin", customUrl: "@chasemorrin" }, statistics: { subscriberCount: "340" } }] });
     }
     if (p === "/upload/youtube/v3/videos" && req.method === "POST") {
       if (!bearer.startsWith("ya29-")) return send(res, 401, { error: { message: "Invalid Credentials" } });
@@ -68,8 +68,9 @@ export function start(port) {
       return send(res, 200, { items: [{ id: url.searchParams.get("id"), statistics: { viewCount: "530", likeCount: "22", commentCount: "1" } }] });
     }
     if (p === "/v2/reports") {
+      if (url.searchParams.get("dimensions") === "day") return send(res, 200, { rows: [["2026-11-29", 3, 1], ["2026-11-30", 5, 0]] });
       if (!url.searchParams.get("filters")?.startsWith("video==")) return send(res, 400, { error: { message: "bad filter" } });
-      return send(res, 200, { rows: [[11.5, 76.2, 4]] });
+      return send(res, 200, { rows: [[11.5, 76.2, 4, 6, 1]] });
     }
     if (p === "/youtube/v3/commentThreads") {
       return send(res, 200, { items: [{ id: "t1", snippet: { topLevelComment: { id: "Ugx1", snippet: {
@@ -117,6 +118,12 @@ export function start(port) {
     if (p === "/v25.0/me" && url.searchParams.get("fields")?.includes("client_business_id")) return send(res, 200, { id: "sysuser1", client_business_id: "biz1" });
     if (p === "/v25.0/biz1/instagram_business_accounts") return send(res, 400, { error: { message: "Unsupported get request", code: 100 } });
     if (p === "/v25.0/biz1/owned_instagram_accounts") return send(res, 200, { data: [{ id: "1789", username: "chasemorrin_test" }] });
+    // Followers: the total, and new followers per day.
+    if (p === "/v25.0/1789" && (url.searchParams.get("fields") || "").includes("followers_count")) return send(res, 200, { followers_count: 812 });
+    if (p === "/v25.0/1789/insights" && url.searchParams.get("metric") === "follower_count") {
+      return send(res, 200, { data: [{ name: "follower_count", period: "day", values: [
+        { value: 4, end_time: "2026-11-29T08:00:00+0000" }, { value: 9, end_time: "2026-11-30T08:00:00+0000" }] }] });
+    }
     if (p === "/v25.0/1789" && req.method === "GET") return send(res, 200, { id: "1789", username: "chasemorrin_test" });
 
     let m;

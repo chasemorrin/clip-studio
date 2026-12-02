@@ -130,7 +130,7 @@ app.delete("/v1/me", async (c) => {
   const { results } = await c.env.DB.prepare("SELECT key FROM media WHERE user_id = ?").bind(uid).all<{ key: string }>();
   for (const r of results) await c.env.MEDIA.delete(r.key);
   await disconnectYouTube(c.env, uid);
-  for (const t of ["metrics", "comments", "insights", "media", "items", "ig_accounts", "yt_accounts", "oauth_states"]) {
+  for (const t of ["metrics", "comments", "insights", "audience", "audience_days", "media", "items", "ig_accounts", "yt_accounts", "oauth_states"]) {
     await c.env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(uid).run();
   }
   await c.env.DB.prepare("DELETE FROM users WHERE id = ?").bind(uid).run();
@@ -345,11 +345,35 @@ interface MetricRow {
   item_id: string; platform: string; fetched_at: number; age_hours: number; views: number | null; reach: number | null;
   likes: number | null; comments: number | null; saves: number | null; shares: number | null;
   avg_watch_sec: number | null; watch_pct: number | null; skip_rate: number | null;
+  follows: number | null; profile_visits: number | null; subs_gained: number | null; subs_lost: number | null;
 }
 const metricJson = (m: MetricRow) => ({
   platform: m.platform, fetchedAt: m.fetched_at, ageHours: m.age_hours, views: m.views, reach: m.reach, likes: m.likes,
   comments: m.comments, saves: m.saves, shares: m.shares, avgWatchSec: m.avg_watch_sec, watchPct: m.watch_pct, skipRate: m.skip_rate,
+  follows: m.follows, profileVisits: m.profile_visits, subsGained: m.subs_gained, subsLost: m.subs_lost,
 });
+
+/** Followers / subscribers: totals and new ones per day for the last 30 days. */
+async function audienceJson(env: Env, uid: string) {
+  const { results: totals } = await env.DB.prepare("SELECT platform, total, fetched_at FROM audience WHERE user_id = ?").bind(uid)
+    .all<{ platform: string; total: number | null; fetched_at: number }>();
+  const since = new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10);
+  const { results: days } = await env.DB.prepare(
+    "SELECT platform, day, gained FROM audience_days WHERE user_id = ? AND day >= ? ORDER BY day"
+  ).bind(uid, since).all<{ platform: string; day: string; gained: number | null }>();
+  const out: Record<string, any> = {};
+  for (const p of ["instagram", "youtube"]) {
+    const t = totals.find((x) => x.platform === p);
+    const d = days.filter((x) => x.platform === p);
+    if (!t && !d.length) continue;
+    out[p] = {
+      total: t?.total ?? null,
+      gained30: d.length ? d.reduce((a, x) => a + (x.gained || 0), 0) : null,
+      days: d.map((x) => ({ day: x.day, gained: x.gained })),
+    };
+  }
+  return out;
+}
 interface CommentRow { id: string; item_id: string; platform: string; author: string | null; text: string; like_count: number; created_at: number; seen: number; title?: string }
 const commentJson = (c: CommentRow) => ({
   id: c.id, itemId: c.item_id, platform: c.platform, author: c.author, text: c.text, likes: c.like_count,
@@ -387,6 +411,7 @@ app.get("/v1/results", async (c) => {
     comments: comments.map(commentJson),
     unseenComments: unseen?.n || 0,
     status: await resultsStatus(c.env, uid),
+    audience: await audienceJson(c.env, uid),
     insights: { ...(await readiness(c.env, uid)), latest: await cachedInsights(c.env, uid) },
   });
 });
