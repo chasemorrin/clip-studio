@@ -59,11 +59,6 @@ struct StarredClip: Identifiable, Hashable {
     var id: UUID { clip.id }
 }
 
-/// A plain holder for a measured height; changing it doesn't redraw the page.
-final class HeightBox {
-    var value: CGFloat = 0
-}
-
 /// Your footage's calendar filter: everything, only scheduled, or only not scheduled.
 enum ScheduleFilter: Int {
     case all, scheduled, unscheduled
@@ -81,10 +76,6 @@ struct HomeView: View {
     @AppStorage("footageStarredOnly") private var starredOnly = false
     @AppStorage("footageScheduleFilter") private var scheduleFilterRaw = ScheduleFilter.all.rawValue
     @State private var starred: [StarredClip] = []
-    /// The list's height before a filter shrinks it, kept as its minimum so the page doesn't scroll up.
-    /// Measured without causing a redraw (a redraw while the page springs back cuts the bounce short).
-    @State private var listHeight = HeightBox()
-    @State private var listMinHeight: CGFloat = 0
     private var scheduleFilter: ScheduleFilter { ScheduleFilter(rawValue: scheduleFilterRaw) ?? .all }
     @AppStorage("pickMode") private var modeRaw = PickMode.claude.rawValue
     /// The video picked and shown in the preview, waiting for "Find clips" / "Edit this video".
@@ -103,138 +94,36 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-          ScrollView {
-            // From "Pick clips with" down to "Your footage" stays pinned at the top while the list scrolls.
-            // (Not while a video is in the preview: it would fill the screen.)
-            LazyVStack(spacing: 0, pinnedViews: selected == nil ? [.sectionHeaders] : []) {
-                VStack(spacing: 24) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "film.stack")
-                            .font(.system(size: 48, weight: .light))
-                        Text("Clip Studio")
-                    }
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(Theme.accent)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Clip Studio")
-                    .accessibilityAddTraits(.isHeader)
-                    if let idea = ideaLink.idea {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "lightbulb.fill").foregroundStyle(Theme.accent)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Making a post for your idea").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                Text(idea.title.isEmpty ? "Untitled idea" : idea.title).font(.subheadline.weight(.semibold))
-                            }
-                            Spacer()
-                            Button("Cancel") { ideaLink.finish() }.font(.subheadline)
+          Group {
+            if selected == nil {
+                // Everything down to "Your footage" stays put; only the footage list scrolls.
+                VStack(spacing: 0) {
+                    VStack(spacing: 18) { topSection }
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 10)
+                    ScrollView {
+                        if !store.projects.isEmpty {
+                            savedList
+                                .padding(.horizontal, 20)
+                                .padding(.top, 4)
+                                .padding(.bottom, 40)
                         }
-                        .padding(12)
-                        .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
                     }
-                    if let day = ideaLink.plannedDay {
-                        HStack(spacing: 10) {
-                            Image(systemName: "calendar").foregroundStyle(Theme.accent)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Making a post for").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                Text(day.formatted(.dateTime.weekday(.wide).month(.wide).day())).font(.subheadline.weight(.semibold))
-                            }
-                            Spacer()
-                            Button("Cancel") { ideaLink.plannedDay = nil }.font(.subheadline)
-                        }
-                        .padding(12)
-                        .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    VStack(spacing: 8) {
-                        Text("Make a post")
-                            .font(.title2.weight(.semibold))
-                        Text("Pick a concert or practice video and let Claude find the moments, or bring your own finished video or photos.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 14)
-                Section {
-                    if !store.projects.isEmpty {
-                        savedList.padding(.horizontal, 24)
+            } else {
+                // A video in the preview makes the top too tall to hold still, so the whole page scrolls.
+                ScrollView {
+                    VStack(spacing: 18) {
+                        topSection
+                        if !store.projects.isEmpty { savedList }
                     }
-                } header: {
-                    VStack(spacing: 24) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Pick clips with").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                            Picker("Pick clips with", selection: $modeRaw) {
-                                ForEach(PickMode.allCases) { m in Text(m.label).tag(m.rawValue) }
-                            }
-                            .pickerStyle(.segmented)
-                            Text(mode.explanation)
-                                .font(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if let selected {
-                            Button {
-                                if mode == .manual {
-                                    manualVideo = Footage(url: selected.url, useClaude: false, assetID: selected.assetID)
-                                } else {
-                                    footage = Footage(url: selected.url, useClaude: mode == .claude, assetID: selected.assetID)
-                                }
-                            } label: {
-                                buttonLabel(mode == .manual ? "Edit this video" : "Find clips",
-                                            icon: mode == .manual ? "scissors" : mode == .claude ? "sparkles" : "waveform")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            VStack(alignment: .leading, spacing: 10) {
-                                FootagePreview(url: selected.url)
-                                if let saved = savedForSelected {
-                                    Button {
-                                        openSaved = OpenSaved(project: saved, url: selected.url)
-                                    } label: {
-                                        Label("Already scanned: open its \(saved.clipCount) saved clip\(saved.clipCount == 1 ? "" : "s")",
-                                              systemImage: "film.stack")
-                                            .font(.subheadline)
-                                    }
-                                }
-                                Button(role: .destructive) {
-                                    self.selected = nil
-                                } label: {
-                                    Label("Choose a different video", systemImage: "xmark.circle").font(.subheadline)
-                                }
-                            }
-                        } else {
-                            Group {
-                                if mode == .manual {
-                                    PhotosPicker(selection: $manualPicks, maxSelectionCount: 10, matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
-                                        buttonLabel(loading ? "Opening…" : "Choose video or photos", icon: "photo.on.rectangle.angled")
-                                    }
-                                } else {
-                                    PhotosPicker(selection: $pick, matching: .videos, photoLibrary: .shared()) {
-                                        buttonLabel(loading ? "Opening video…" : "Choose footage", icon: "video.badge.plus")
-                                    }
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(loading)
-                        }
-                        if loading { ProgressView() }
-                        if let error {
-                            Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
-                        }
-                        if !store.projects.isEmpty { savedHeader }
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 10)
-                    .background(Color(.systemBackground))
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 40)
                 }
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .padding(.top, 28)
-            .padding(.bottom, 40)
           }
-            // A page that fits on screen doesn't scroll, so it can't spring back.
-            .scrollBounceBehavior(.basedOnSize)
-            // Solid under the status bar, so the list doesn't show above the pinned part.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Color.clear.frame(height: 0).background(Color(.systemBackground))
-            }
             .navigationTitle("Clips")
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $footage) { f in ProjectView(url: f.url, useClaude: f.useClaude, assetID: f.assetID) }
@@ -266,6 +155,122 @@ struct HomeView: View {
                 if url.host() == "import" { Task { await importShared() } }
             }
         }
+    }
+
+    /// The header ("Make a post" with the Clip Studio name), any idea/day banner, the intro,
+    /// the mode picker, the Choose button (or the preview) and the "Your footage" row.
+    @ViewBuilder private var topSection: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text("Make a post")
+                .font(.largeTitle.bold())
+                .lineLimit(1)
+                .layoutPriority(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            // The name with the icon if it fits, otherwise just the icon.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Image(systemName: "film.stack")
+                    Text("Clip Studio").lineLimit(1).fixedSize()
+                }
+                Image(systemName: "film.stack")
+            }
+            .font(.title3.bold())
+            .foregroundStyle(Theme.accent)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Clip Studio")
+        }
+        .padding(.top, 6)
+        if let idea = ideaLink.idea {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "lightbulb.fill").foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Making a post for your idea").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(idea.title.isEmpty ? "Untitled idea" : idea.title).font(.subheadline.weight(.semibold))
+                }
+                Spacer()
+                Button("Cancel") { ideaLink.finish() }.font(.subheadline)
+            }
+            .padding(12)
+            .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+        }
+        if let day = ideaLink.plannedDay {
+            HStack(spacing: 10) {
+                Image(systemName: "calendar").foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Making a post for").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(day.formatted(.dateTime.weekday(.wide).month(.wide).day())).font(.subheadline.weight(.semibold))
+                }
+                Spacer()
+                Button("Cancel") { ideaLink.plannedDay = nil }.font(.subheadline)
+            }
+            .padding(12)
+            .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+        }
+        Text("Pick a concert or practice video and let Claude find the moments, or bring your own finished video or photos.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Pick clips with").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            Picker("Pick clips with", selection: $modeRaw) {
+                ForEach(PickMode.allCases) { m in Text(m.label).tag(m.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            Text(mode.explanation)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let selected {
+            Button {
+                if mode == .manual {
+                    manualVideo = Footage(url: selected.url, useClaude: false, assetID: selected.assetID)
+                } else {
+                    footage = Footage(url: selected.url, useClaude: mode == .claude, assetID: selected.assetID)
+                }
+            } label: {
+                buttonLabel(mode == .manual ? "Edit this video" : "Find clips",
+                            icon: mode == .manual ? "scissors" : mode == .claude ? "sparkles" : "waveform")
+            }
+            .buttonStyle(.borderedProminent)
+            VStack(alignment: .leading, spacing: 10) {
+                FootagePreview(url: selected.url)
+                if let saved = savedForSelected {
+                    Button {
+                        openSaved = OpenSaved(project: saved, url: selected.url)
+                    } label: {
+                        Label("Already scanned: open its \(saved.clipCount) saved clip\(saved.clipCount == 1 ? "" : "s")",
+                              systemImage: "film.stack")
+                            .font(.subheadline)
+                    }
+                }
+                Button(role: .destructive) {
+                    self.selected = nil
+                } label: {
+                    Label("Choose a different video", systemImage: "xmark.circle").font(.subheadline)
+                }
+            }
+        } else {
+            Group {
+                if mode == .manual {
+                    PhotosPicker(selection: $manualPicks, maxSelectionCount: 10, matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
+                        buttonLabel(loading ? "Opening…" : "Choose video or photos", icon: "photo.on.rectangle.angled")
+                    }
+                } else {
+                    PhotosPicker(selection: $pick, matching: .videos, photoLibrary: .shared()) {
+                        buttonLabel(loading ? "Opening video…" : "Choose footage", icon: "video.badge.plus")
+                    }
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(loading)
+        }
+        if loading { ProgressView() }
+        if let error {
+            Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+        }
+        if !store.projects.isEmpty { savedHeader }
     }
 
     /// Picks up videos/photos shared from Photos. One video goes in the preview so you can choose
@@ -333,16 +338,7 @@ struct HomeView: View {
                 Text("Touch and hold a video to remove it.").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: listMinHeight, alignment: .topLeading)
-        .background {
-            GeometryReader { g in
-                Color.clear.onAppear { listHeight.value = g.size.height }
-                    .onChange(of: g.size.height) { _, h in listHeight.value = h }
-            }
-        }
-        // Let go of the held height once no filter is on (the full list is tall again anyway).
-        .onChange(of: starredOnly) { _, _ in releaseHoldIfUnfiltered() }
-        .onChange(of: scheduleFilterRaw) { _, _ in releaseHoldIfUnfiltered() }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .task(id: StarredKey(on: starredOnly, filter: scheduleFilterRaw, projects: store.projects)) { loadStarred() }
     }
 
@@ -367,7 +363,6 @@ struct HomeView: View {
     private var filterButtons: some View {
         HStack(spacing: 6) {
             Button {
-                holdHeight()
                 withAnimation(.easeInOut(duration: 0.2)) { starredOnly.toggle() }
             } label: {
                 Image(systemName: starredOnly ? "star.fill" : "star")
@@ -377,7 +372,6 @@ struct HomeView: View {
             }
             .accessibilityLabel(starredOnly ? "Showing starred clips" : "Show starred clips")
             Button {
-                holdHeight()
                 withAnimation(.easeInOut(duration: 0.2)) { scheduleFilterRaw = scheduleFilter.next.rawValue }
             } label: {
                 let tint: Color = scheduleFilter == .all ? .secondary : scheduleFilter == .scheduled ? Theme.accent : .red
@@ -396,15 +390,6 @@ struct HomeView: View {
                                 : scheduleFilter == .scheduled ? "Showing only scheduled" : "Showing only not scheduled")
         }
         .font(.subheadline.weight(.semibold))
-    }
-
-    /// Keeps the list at least as tall as it is now, so a shorter filtered list doesn't scroll the page.
-    private func holdHeight() {
-        listMinHeight = max(listMinHeight, listHeight.value)
-    }
-
-    private func releaseHoldIfUnfiltered() {
-        if !starredOnly && scheduleFilter == .all { listMinHeight = 0 }
     }
 
     /// "Showing 4 of 12 videos" when a filter is on.
