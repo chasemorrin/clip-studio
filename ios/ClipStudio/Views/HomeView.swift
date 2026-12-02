@@ -59,6 +59,11 @@ struct StarredClip: Identifiable, Hashable {
     var id: UUID { clip.id }
 }
 
+/// A plain holder for a measured height; changing it doesn't redraw the page.
+final class HeightBox {
+    var value: CGFloat = 0
+}
+
 /// Your footage's calendar filter: everything, only scheduled, or only not scheduled.
 enum ScheduleFilter: Int {
     case all, scheduled, unscheduled
@@ -77,7 +82,8 @@ struct HomeView: View {
     @AppStorage("footageScheduleFilter") private var scheduleFilterRaw = ScheduleFilter.all.rawValue
     @State private var starred: [StarredClip] = []
     /// The list's height before a filter shrinks it, kept as its minimum so the page doesn't scroll up.
-    @State private var listHeight: CGFloat = 0
+    /// Measured without causing a redraw (a redraw while the page springs back cuts the bounce short).
+    @State private var listHeight = HeightBox()
     @State private var listMinHeight: CGFloat = 0
     private var scheduleFilter: ScheduleFilter { ScheduleFilter(rawValue: scheduleFilterRaw) ?? .all }
     @AppStorage("pickMode") private var modeRaw = PickMode.claude.rawValue
@@ -314,7 +320,12 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: listMinHeight, alignment: .topLeading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+        .background {
+            GeometryReader { g in
+                Color.clear.onAppear { listHeight.value = g.size.height }
+                    .onChange(of: g.size.height) { _, h in listHeight.value = h }
+            }
+        }
         // Let go of the held height once no filter is on (the full list is tall again anyway).
         .onChange(of: starredOnly) { _, _ in releaseHoldIfUnfiltered() }
         .onChange(of: scheduleFilterRaw) { _, _ in releaseHoldIfUnfiltered() }
@@ -365,7 +376,7 @@ struct HomeView: View {
 
     /// Keeps the list at least as tall as it is now, so a shorter filtered list doesn't scroll the page.
     private func holdHeight() {
-        listMinHeight = max(listMinHeight, listHeight)
+        listMinHeight = max(listMinHeight, listHeight.value)
     }
 
     private func releaseHoldIfUnfiltered() {
