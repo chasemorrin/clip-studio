@@ -27,6 +27,7 @@ fs.writeFileSync(".dev.vars", [
   "GOOGLE_CLIENT_SECRET=test-g-secret",
   `GOOGLE_OAUTH_BASE=http://127.0.0.1:${MOCK}`,
   `YT_API_BASE=http://127.0.0.1:${MOCK}`,
+  `YT_ANALYTICS_BASE=http://127.0.0.1:${MOCK}`,
   "CONTACT_EMAIL=test@example.com",
   // Always set explicitly, so the real value in wrangler.toml doesn't leak into tests.
   `IG_LOGIN_URL=${UNIFIED ? `https://www.facebook.com/v25.0/dialog/oauth?client_id=test-app&redirect_uri=${encodeURIComponent(BASE + "/instagram/callback")}&config_id=cfg123&response_type=code` : ""}`,
@@ -40,7 +41,13 @@ let devOut = "";
 dev.stdout.on("data", (d) => (devOut += d));
 dev.stderr.on("data", (d) => (devOut += d));
 
-const sql = (q) => execSync(`npx wrangler d1 execute clip-studio --local --json --command ${JSON.stringify(q)}`, { env, stdio: "pipe" }).toString();
+const sql = (q) => {
+  try {
+    return execSync(`npx wrangler d1 execute clip-studio --local --json --command ${JSON.stringify(q)}`, { env, stdio: "pipe" }).toString();
+  } catch (e) {
+    throw new Error(`SQL failed: ${String(e.stdout || "").slice(0, 600)} ${String(e.stderr || "").replace(/.*Proxy environment.*\n?/g, "").slice(0, 600)}`);
+  }
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let token = "";
 async function api(method, path, body, headers = {}) {
@@ -296,6 +303,69 @@ try {
     assert.equal(up.meta.status.selfDeclaredMadeForKids, false); assert.equal(up.type, "video/mp4");
     assert.equal(it.media.length, 0, "file deleted once both are done");
     assert.equal((await api("GET", `/v1/media-url/${key}`)).status, 404);
+  });
+  await check("results: an hour after posting, numbers and comments are collected from both platforms", async () => {
+    const id = (await api("GET", "/v1/items")).json.items.find((i) => i.title === "Solo, live").id;
+    // Not checked before an hour has passed…
+    await tick();
+    assert.match(sql(`SELECT COUNT(*) AS n FROM metrics WHERE item_id = '${id}'`), /"n": 0/);
+    // …then it is.
+    sql(`UPDATE items SET metrics_next_at = 1 WHERE id = '${id}'`);
+    await tick();
+    const r = (await api("GET", "/v1/results")).json;
+    const m = r.metrics[id];
+    assert.ok(m, JSON.stringify(r));
+    const ig = m.find((x) => x.platform === "instagram"), yt = m.find((x) => x.platform === "youtube");
+    assert.equal(ig.views, 1200); assert.equal(ig.saves, 15); assert.equal(ig.shares, 7); assert.equal(ig.avgWatchSec, 8.4); assert.equal(ig.skipRate, 32.5);
+    assert.equal(yt.views, 530); assert.equal(yt.likes, 22); assert.equal(yt.watchPct, 76.2); assert.equal(yt.avgWatchSec, 11.5);
+    const mine = r.comments.filter((c) => c.itemId === id);
+    assert.equal(mine.length, 3); assert.equal(r.unseenComments >= 3, true);
+    assert.ok(mine.some((c) => c.author === "jazzfan" && c.text === "That voicing!" && c.postTitle === "Solo, live"), JSON.stringify(mine));
+    assert.ok(mine.some((c) => c.platform === "youtube" && c.author === "@bassplayer"));
+    assert.equal(r.status.instagram.problem, null); assert.equal(r.status.youtube.problem, null);
+    assert.equal(r.insights.need, 15); assert.equal(r.insights.have < 15, true); assert.equal(r.insights.latest, null);
+    // Next check is scheduled, comments aren't duplicated, and they can be marked seen.
+    assert.match(sql(`SELECT metrics_checks AS n FROM items WHERE id = '${id}'`), /"n": 1/);
+    await api("POST", `/v1/items/${id}/results/refresh`);
+    const h = (await api("GET", `/v1/items/${id}/results`)).json;
+    assert.equal(h.history.length >= 3, true); assert.equal(h.comments.length, 3);
+    await api("POST", "/v1/comments/seen");
+    assert.equal((await api("GET", "/v1/results")).json.unseenComments, 0);
+  });
+  await check("results: missing Instagram insights permission says to reconnect; What's working waits for enough posts", async () => {
+    const id = (await api("GET", "/v1/items")).json.items.find((i) => i.title === "Solo, live").id;
+    state.igInsightsDenied = true;
+    await api("POST", `/v1/items/${id}/results/refresh`);
+    state.igInsightsDenied = false;
+    const r = (await api("GET", "/v1/results")).json;
+    assert.match(r.status.instagram.problem, /Reconnect Instagram/);
+    const w = await api("POST", "/v1/insights/refresh", { timeZone: "America/New_York" });
+    assert.equal(w.status, 409); assert.match(w.json.error.message, /15 posts/);
+  });
+  await check("What's working: with enough posts, Claude's findings are saved and returned", async () => {
+    // Pretend 15 posts have a week of results.
+    const uid = (await api("GET", "/v1/me")).json.userId;
+    const stmts = [];
+    for (let i = 0; i < 15; i++) {
+      stmts.push(`INSERT INTO items (id, user_id, title, caption, created_at, updated_at, publish_at, plan) VALUES ('fake${i}', '${uid}', 'Fake ${i}', 'caption ${i}', 1, 1, 1764000000, '{"start":0,"end":${15 + i},"onScreenText":"Text ${i}"}')`);
+      stmts.push(`INSERT INTO metrics (item_id, user_id, platform, fetched_at, age_hours, views, likes) VALUES ('fake${i}', '${uid}', 'instagram', ${1764000000 + i}, 168, ${100 * i}, ${i})`);
+    }
+    sql(stmts.join("; "));
+    await sleep(500);
+    state.claudeReply = JSON.stringify({ summary: "Shorter clips do better.", findings: [{ title: "Short wins", detail: "x", strength: "early" }],
+      onScreenText: "Ask a question", captions: "Keep it short", length: "15-20s", timing: "Evenings", bestPosts: ["Fake 14"], notesForSuggestions: "Use questions." });
+    let w;
+    try { w = await api("POST", "/v1/insights/refresh", { timeZone: "America/New_York" }); }
+    catch (e) { throw new Error(`${e.message}: ${e.cause}\n${devOut.split("\n").slice(-40).join("\n")}`); }
+    finally { state.claudeReply = null; }
+    assert.equal(w.status, 200, JSON.stringify(w.json)); assert.equal(w.json.summary, "Shorter clips do better."); assert.equal(w.json.postCount >= 15, true);
+    const sent = JSON.parse(state.claudeBodies.at(-1).messages[0].content.replace(/^Here are \d+ posts:\n/, ""));
+    const fake = sent.find((p) => p.title === "Fake 3");
+    assert.equal(sent.length >= 15, true); assert.equal(fake.seconds, 18); assert.equal(fake.on_screen_text, "Text 3");
+    assert.equal(fake.results.instagram.views, 300); assert.equal(fake.results.instagram.days_after_posting, 7);
+    const r = (await api("GET", "/v1/results")).json;
+    assert.equal(r.insights.have >= 15, true); assert.equal(r.insights.latest.notesForSuggestions, "Use questions.");
+    sql("DELETE FROM metrics WHERE item_id LIKE 'fake%'; DELETE FROM items WHERE id LIKE 'fake%'; DELETE FROM insights");
   });
   await check("YouTube-only post refreshes the expired access token and keeps the file", async () => {
     sql("UPDATE yt_accounts SET access_expires_at = 0");

@@ -5,11 +5,13 @@ import { Env, HttpError, cleanupIfDone, newId, nowSec } from "./util";
 
 export const YT_SCOPES = [
   "https://www.googleapis.com/auth/youtube.upload",
-  "https://www.googleapis.com/auth/youtube.readonly", // only to show which channel is connected
+  "https://www.googleapis.com/auth/youtube.readonly", // which channel is connected, view counts and comments
+  "https://www.googleapis.com/auth/yt-analytics.readonly", // watch time and % watched for your own videos
 ];
 const authUrl = (env: Env) => env.GOOGLE_AUTH_URL || "https://accounts.google.com/o/oauth2/v2/auth";
 const oauthBase = (env: Env) => env.GOOGLE_OAUTH_BASE || "https://oauth2.googleapis.com";
-const apiBase = (env: Env) => env.YT_API_BASE || "https://www.googleapis.com";
+export const apiBase = (env: Env) => env.YT_API_BASE || "https://www.googleapis.com";
+export const analyticsBase = (env: Env) => env.YT_ANALYTICS_BASE || "https://youtubeanalytics.googleapis.com";
 export const ytRedirectUri = (env: Env) => `${env.PUBLIC_URL}/youtube/callback`;
 
 const MAX_RETRIES = 6;
@@ -26,7 +28,7 @@ export interface YtAccount {
   refresh_token: string; access_token: string | null; access_expires_at: number;
 }
 
-async function gFetch(url: string, init?: RequestInit): Promise<{ body: any; res: Response }> {
+export async function gFetch(url: string, init?: RequestInit): Promise<{ body: any; res: Response }> {
   let res: Response;
   try {
     res = await fetch(url, init);
@@ -103,13 +105,13 @@ export async function finishYouTubeConnect(env: Env, code: string, state: string
   if (!c) throw new HttpError(400, "no_channel", "This Google account doesn't have a YouTube channel yet. Create one on YouTube, then connect again.");
   const now = nowSec();
   await env.DB.prepare(
-    `INSERT INTO yt_accounts (user_id, channel_id, channel_title, channel_handle, refresh_token, access_token, access_expires_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO yt_accounts (user_id, channel_id, channel_title, channel_handle, refresh_token, access_token, access_expires_at, updated_at, scopes, analytics_error)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
      ON CONFLICT(user_id) DO UPDATE SET channel_id=excluded.channel_id, channel_title=excluded.channel_title,
        channel_handle=excluded.channel_handle, refresh_token=excluded.refresh_token, access_token=excluded.access_token,
-       access_expires_at=excluded.access_expires_at, updated_at=excluded.updated_at`
+       access_expires_at=excluded.access_expires_at, updated_at=excluded.updated_at, scopes=excluded.scopes, analytics_error=NULL`
   ).bind(row.user_id, c.id, c.snippet?.title || null, c.snippet?.customUrl || null, tok.refresh_token, access,
-    now + Number(tok.expires_in || 3600), now).run();
+    now + Number(tok.expires_in || 3600), now, granted).run();
   return { channel: c.snippet?.title || "" };
 }
 
@@ -127,7 +129,7 @@ export async function disconnectYouTube(env: Env, userId: string): Promise<void>
 }
 
 /** A current access token, refreshed when it's about to expire (they last an hour). */
-async function accessToken(env: Env, acct: YtAccount): Promise<string> {
+export async function accessToken(env: Env, acct: YtAccount): Promise<string> {
   if (acct.access_token && acct.access_expires_at > nowSec() + 120) return acct.access_token;
   const { body } = await gFetch(`${oauthBase(env)}/token`, {
     method: "POST",

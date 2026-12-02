@@ -40,7 +40,7 @@ export function start(port) {
       if (f.get("client_id") !== "test-g-client" || f.get("client_secret") !== "test-g-secret") return send(res, 401, { error: "invalid_client" });
       if (f.get("grant_type") === "authorization_code") {
         if (f.get("code") !== "good-g-code") return send(res, 400, { error: "invalid_grant", error_description: "Bad code" });
-        const scope = f.get("code") === "good-g-code" ? "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly" : "";
+        const scope = f.get("code") === "good-g-code" ? "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly" : "";
         return send(res, 200, { access_token: "ya29-1", expires_in: 3599, refresh_token: "1//refresh-1", scope, token_type: "Bearer" });
       }
       if (f.get("grant_type") === "refresh_token") {
@@ -63,6 +63,18 @@ export function start(port) {
       res.writeHead(200, { location: `http://127.0.0.1:${port}/upload-session/${id}` });
       return res.end();
     }
+    if (p === "/youtube/v3/videos" && req.method === "GET") {
+      if (!bearer.startsWith("ya29-")) return send(res, 401, { error: { message: "Invalid Credentials" } });
+      return send(res, 200, { items: [{ id: url.searchParams.get("id"), statistics: { viewCount: "530", likeCount: "22", commentCount: "1" } }] });
+    }
+    if (p === "/v2/reports") {
+      if (!url.searchParams.get("filters")?.startsWith("video==")) return send(res, 400, { error: { message: "bad filter" } });
+      return send(res, 200, { rows: [[11.5, 76.2, 4]] });
+    }
+    if (p === "/youtube/v3/commentThreads") {
+      return send(res, 200, { items: [{ id: "t1", snippet: { topLevelComment: { id: "Ugx1", snippet: {
+        authorDisplayName: "@bassplayer", textDisplay: "Great feel", likeCount: 2, publishedAt: "2026-11-30T14:00:00Z" } } } }] });
+    }
     if (p.startsWith("/upload-session/") && req.method === "PUT") {
       const sess = ytSessions.get(Number(p.split("/").pop()));
       if (!sess) return send(res, 404, { error: { message: "no session" } });
@@ -77,6 +89,7 @@ export function start(port) {
       const b = JSON.parse(body);
       state.claudeBodies.push(b);
       if (req.headers["x-api-key"] !== "test-anthropic-key") return send(res, 401, { error: { message: "bad key" } });
+      if (state.claudeReply) return send(res, 200, { content: [{ type: "text", text: state.claudeReply }], stop_reason: "end_turn" });
       return send(res, 200, { content: [{ type: "text", text: `echo:${b.messages[0].content}` }], stop_reason: "end_turn", usage: { input_tokens: 5, output_tokens: 3 } });
     }
 
@@ -134,6 +147,21 @@ export function start(port) {
       if (c.fail) return send(res, 200, { status_code: "ERROR", status: "Error: unsupported video" });
       const video = c.params.media_type === "REELS" || c.params.media_type === "VIDEO" || c.params.media_type === "CAROUSEL";
       return send(res, 200, { status_code: video && c.checks < 2 ? "IN_PROGRESS" : "FINISHED" });
+    }
+    // Results: basics, insights and comments for a posted reel.
+    if ((m = p.match(/^\/v25\.0\/(media_c\d+)$/)) && (url.searchParams.get("fields") || "").includes("media_product_type")) {
+      return send(res, 200, { media_product_type: "REELS", like_count: 40, comments_count: 2 });
+    }
+    if ((m = p.match(/^\/v25\.0\/(media_c\d+)\/insights$/))) {
+      if (state.igInsightsDenied) return send(res, 400, { error: { message: "(#10) Application does not have permission for this action", code: 10 } });
+      const vals = { views: 1200, reach: 900, likes: 41, comments: 2, saved: 15, shares: 7, ig_reels_avg_watch_time: 8400, reels_skip_rate: 32.5 };
+      return send(res, 200, { data: url.searchParams.get("metric").split(",").map((n) => ({ name: n, period: "lifetime", values: [{ value: vals[n] }] })) });
+    }
+    if ((m = p.match(/^\/v25\.0\/(media_c\d+)\/comments$/))) {
+      return send(res, 200, { data: [
+        { id: `${m[1]}_1`, text: "That voicing!", username: "jazzfan", timestamp: "2026-11-30T12:00:00+0000", like_count: 3 },
+        { id: `${m[1]}_2`, text: "Lesson please", username: "pianostudent", timestamp: "2026-11-30T13:00:00+0000", like_count: 0 },
+      ] });
     }
     if ((m = p.match(/^\/v25\.0\/(media_c\d+)$/))) return send(res, 200, { permalink: `https://www.instagram.com/reel/${m[1]}/` });
 

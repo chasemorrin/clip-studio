@@ -12,7 +12,7 @@ export class IgError extends Error {
   }
 }
 
-async function igFetch(url: string, init?: RequestInit): Promise<any> {
+export async function igFetch(url: string, init?: RequestInit): Promise<any> {
   let res: Response;
   try {
     res = await fetch(url, init);
@@ -48,7 +48,7 @@ export async function startConnect(env: Env, userId: string): Promise<string> {
     client_id: env.IG_APP_ID,
     redirect_uri: redirectUri(env),
     response_type: "code",
-    scope: "instagram_business_basic,instagram_business_content_publish",
+    scope: "instagram_business_basic,instagram_business_content_publish,instagram_business_manage_insights,instagram_business_manage_comments",
     state,
   });
   return `https://www.instagram.com/oauth/authorize?${q}`;
@@ -83,7 +83,7 @@ export async function finishConnect(env: Env, code: string, state: string): Prom
     `INSERT INTO ig_accounts (user_id, ig_user_id, username, access_token, token_issued_at, expires_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET ig_user_id=excluded.ig_user_id, username=excluded.username, access_token=excluded.access_token,
-       token_issued_at=excluded.token_issued_at, expires_at=excluded.expires_at, updated_at=excluded.updated_at`
+       token_issued_at=excluded.token_issued_at, expires_at=excluded.expires_at, updated_at=excluded.updated_at, insights_error=NULL`
   ).bind(row.user_id, igUserId, me.username || null, token, now, now + Number(long.expires_in || 60 * 86400), now).run();
   return { username: me.username || "" };
 }
@@ -172,7 +172,7 @@ async function saveFacebookToken(env: Env, userId: string, token: string, client
     `INSERT INTO ig_accounts (user_id, ig_user_id, username, access_token, token_issued_at, expires_at, updated_at, kind)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'facebook')
      ON CONFLICT(user_id) DO UPDATE SET ig_user_id=excluded.ig_user_id, username=excluded.username, access_token=excluded.access_token,
-       token_issued_at=excluded.token_issued_at, expires_at=excluded.expires_at, updated_at=excluded.updated_at, kind='facebook'`
+       token_issued_at=excluded.token_issued_at, expires_at=excluded.expires_at, updated_at=excluded.updated_at, insights_error=NULL, kind='facebook'`
   ).bind(userId, igUserId, username || null, token, now, expiresAt, now).run();
   return { username };
 }
@@ -209,7 +209,7 @@ export async function connectWithToken(env: Env, userId: string, raw: string): P
       `INSERT INTO ig_accounts (user_id, ig_user_id, username, access_token, token_issued_at, expires_at, updated_at, kind)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'instagram')
        ON CONFLICT(user_id) DO UPDATE SET ig_user_id=excluded.ig_user_id, username=excluded.username, access_token=excluded.access_token,
-         token_issued_at=excluded.token_issued_at, expires_at=excluded.expires_at, updated_at=excluded.updated_at, kind='instagram'`
+         token_issued_at=excluded.token_issued_at, expires_at=excluded.expires_at, updated_at=excluded.updated_at, insights_error=NULL, kind='instagram'`
     ).bind(userId, igUserId, me.username || null, finalToken, now, now + expiresIn, now).run();
     return { username: me.username || "" };
   }
@@ -227,7 +227,7 @@ export async function connectWithToken(env: Env, userId: string, raw: string): P
 export interface IgAccount { user_id: string; ig_user_id: string; username: string | null; access_token: string; token_issued_at: number; expires_at: number; kind?: string; }
 
 /** Graph host for an account: Unified login accounts publish through graph.facebook.com. */
-const hostFor = (env: Env, acct: IgAccount) => (acct.kind === "facebook" ? fbGraph(env) : graph(env));
+export const hostFor = (env: Env, acct: IgAccount) => (acct.kind === "facebook" ? fbGraph(env) : graph(env));
 
 /** Keeps tokens alive: refresh any that are a day old and expire within 20 days. */
 export async function refreshTokens(env: Env): Promise<number> {

@@ -25,6 +25,7 @@ export interface Env {
   GOOGLE_AUTH_URL?: string;
   GOOGLE_OAUTH_BASE?: string;
   YT_API_BASE?: string;
+  YT_ANALYTICS_BASE?: string;
   // Test-only overrides so local tests can point at fake services.
   ANTHROPIC_BASE?: string;
   IG_GRAPH_BASE?: string;

@@ -4,6 +4,8 @@ import { createSession, readSession, userForAppleSub, verifyAppleToken } from ".
 import { connectWithToken, finishConnect, startConnect } from "./instagram";
 import { runPublisher } from "./publisher";
 import { disconnectYouTube, finishYouTubeConnect, startYouTubeConnect } from "./youtube";
+import { checkItem, loadRow, runMetrics } from "./metrics";
+import { cachedInsights, computeInsights, readiness } from "./insights";
 
 type Vars = { uid: string };
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -33,7 +35,7 @@ app.get("/", (c) => {
 <p>An iPhone app for musicians. Pick footage from your concerts or practice, find the best moments, trim them into vertical clips and schedule them on a posting calendar.</p>
 <h2>Posts to Instagram and YouTube</h2>
 <p>Connect your own Instagram account and YouTube channel, and Clip Studio publishes each clip at the time you choose: as a Reel on Instagram and as a Short on YouTube. You write and approve every title and caption, and you can change or cancel any post before it goes live.</p>
-<p>Clip Studio uses YouTube API Services to upload your videos to your own channel. By using it you agree to the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>.</p>
+<p>Clip Studio uses YouTube API Services to upload your videos to your own channel and to show you how they're doing (views, likes, watch time and comments). By using it you agree to the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>.</p>
 <h2>Your data</h2>
 <p>Read how Clip Studio handles your information in the <a href="/privacy">privacy policy</a>, and the rules for using it in the <a href="/terms">terms of service</a>.</p>
 <p>Contact: ${contact(c.env)}</p>`));
@@ -41,21 +43,22 @@ app.get("/", (c) => {
 
 app.get("/privacy", (c) => c.html(page("Privacy policy", `
 <h1>Clip Studio privacy policy</h1>
-<p>Last updated November 21, 2026.</p>
+<p>Last updated December 1, 2026.</p>
 <p>Clip Studio helps musicians find short clips in their own performance videos, plan posts and publish them to their own Instagram account and YouTube channel.</p>
 <h2>What we store</h2>
 <ul>
 <li>Your account: an anonymous ID from Sign in with Apple.</li>
 <li>Your posting calendar: titles, captions, dates and notes you enter.</li>
 <li>Clips you choose to schedule, only until they're posted. They're deleted from our storage after posting.</li>
-<li>Your Instagram connection: the account ID, username and access token Meta provides, used only to publish the posts you schedule.</li>
+<li>Your Instagram connection: the account ID, username and access token Meta provides, used to publish the posts you schedule and to show you how those posts are doing.</li>
+<li>Results for posts made with Clip Studio: views, reach, likes, saves, shares, watch time and comments (with the commenter's username), so the app can show how each post is doing.</li>
 <li>Your YouTube connection: your channel's ID, name and handle, and the access tokens Google provides, used only to upload the videos you schedule to your channel.</li>
 </ul>
 <h2>YouTube</h2>
 <p>Clip Studio uses YouTube API Services. When you connect YouTube, you're also bound by the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>, and Google handles your information under the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</p>
 <ul>
-<li>What Clip Studio accesses: permission to upload videos to your channel, and your channel's ID, name and handle so the app can show which channel is connected.</li>
-<li>How it's used: only to upload the videos you schedule, with the title and description you approved, at the time you chose. Clip Studio doesn't read, download or analyze your other videos, comments, subscribers or analytics.</li>
+<li>What Clip Studio accesses: permission to upload videos to your channel; your channel's ID, name and handle so the app can show which channel is connected; and, for the videos Clip Studio uploaded, their view, like and comment counts, comments, and YouTube Analytics watch time.</li>
+<li>How it's used: to upload the videos you schedule, with the title and description you approved, at the time you chose, and to show you how those videos are doing. Clip Studio doesn't read, download or analyze your other videos, your subscribers or your channel's other analytics.</li>
 <li>Sharing: this information isn't shared with anyone except Google, which receives your videos when they're uploaded.</li>
 <li>Storage and deletion: your YouTube tokens and channel details are kept only while YouTube is connected. Disconnecting YouTube in the app's Settings revokes Clip Studio's access with Google and deletes them from our servers.</li>
 <li>You can also revoke Clip Studio's access at any time on your Google Account's <a href="https://security.google.com/settings/security/permissions">security settings page</a>.</li>
@@ -64,10 +67,10 @@ app.get("/privacy", (c) => c.html(page("Privacy policy", `
 <ul>
 <li>Your full videos stay on your phone. The app analyzes them on the device.</li>
 <li>We don't sell or share your data, run ads, or use it to track you. The app and this website don't use cookies or other tracking technology.</li>
-<li>We don't read your Instagram messages, comments or followers.</li>
+<li>We don't read your Instagram messages or followers, or comments on posts you didn't make with Clip Studio.</li>
 </ul>
 <h2>Claude</h2>
-<p>When you ask Claude (by Anthropic) to suggest clips or write captions, a few still frames, an audio summary and your description of your music are sent to Anthropic's API to produce the answer.</p>
+<p>When you ask Claude (by Anthropic) to suggest clips or write captions, a few still frames, an audio summary and your description of your music are sent to Anthropic's API to produce the answer. Once you have enough posts, "What's working" sends each post's title, caption, on-screen text, length, posting time and results (no comments or commenter names) to Anthropic's API to find patterns.</p>
 <h2>Deleting your data</h2>
 <p>In the app, open Settings and choose Delete account and data. This removes everything above from our servers and revokes Clip Studio's YouTube access. Removing Clip Studio from your Meta or Instagram settings also deletes the Instagram connection.</p>
 <h2>Contact</h2>
@@ -127,7 +130,7 @@ app.delete("/v1/me", async (c) => {
   const { results } = await c.env.DB.prepare("SELECT key FROM media WHERE user_id = ?").bind(uid).all<{ key: string }>();
   for (const r of results) await c.env.MEDIA.delete(r.key);
   await disconnectYouTube(c.env, uid);
-  for (const t of ["media", "items", "ig_accounts", "yt_accounts", "oauth_states"]) {
+  for (const t of ["metrics", "comments", "insights", "media", "items", "ig_accounts", "yt_accounts", "oauth_states"]) {
     await c.env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(uid).run();
   }
   await c.env.DB.prepare("DELETE FROM users WHERE id = ?").bind(uid).run();
@@ -336,6 +339,105 @@ app.on(["GET", "HEAD"], "/m/:key{.+}", async (c) => {
   return new Response(obj!.body, { headers });
 });
 
+/* ---------- results: numbers, comments, what's working ---------- */
+
+interface MetricRow {
+  item_id: string; platform: string; fetched_at: number; age_hours: number; views: number | null; reach: number | null;
+  likes: number | null; comments: number | null; saves: number | null; shares: number | null;
+  avg_watch_sec: number | null; watch_pct: number | null; skip_rate: number | null;
+}
+const metricJson = (m: MetricRow) => ({
+  platform: m.platform, fetchedAt: m.fetched_at, ageHours: m.age_hours, views: m.views, reach: m.reach, likes: m.likes,
+  comments: m.comments, saves: m.saves, shares: m.shares, avgWatchSec: m.avg_watch_sec, watchPct: m.watch_pct, skipRate: m.skip_rate,
+});
+interface CommentRow { id: string; item_id: string; platform: string; author: string | null; text: string; like_count: number; created_at: number; seen: number; title?: string }
+const commentJson = (c: CommentRow) => ({
+  id: c.id, itemId: c.item_id, platform: c.platform, author: c.author, text: c.text, likes: c.like_count,
+  createdAt: c.created_at, seen: !!c.seen, postTitle: c.title ?? null,
+});
+
+/** Whether each platform lets Clip Studio read results, and why not. */
+async function resultsStatus(env: Env, uid: string) {
+  const ig = await env.DB.prepare("SELECT insights_error FROM ig_accounts WHERE user_id = ?").bind(uid).first<{ insights_error: string | null }>();
+  const yt = await env.DB.prepare("SELECT scopes, analytics_error FROM yt_accounts WHERE user_id = ?").bind(uid)
+    .first<{ scopes: string | null; analytics_error: string | null }>();
+  return {
+    instagram: ig ? { connected: true, problem: ig.insights_error } : { connected: false, problem: null },
+    youtube: yt
+      ? { connected: true, problem: yt.analytics_error ?? ((yt.scopes || "").includes("yt-analytics") ? null : "Reconnect YouTube in Settings to see watch time.") }
+      : { connected: false, problem: null },
+  };
+}
+
+// Latest numbers for every posted item, plus new comments and whether "What's working" is ready.
+app.get("/v1/results", async (c) => {
+  const uid = c.get("uid");
+  const { results: latest } = await c.env.DB.prepare(
+    `SELECT m.* FROM metrics m JOIN (SELECT item_id, platform, MAX(fetched_at) f FROM metrics WHERE user_id = ? GROUP BY item_id, platform) l
+       ON m.item_id = l.item_id AND m.platform = l.platform AND m.fetched_at = l.f`
+  ).bind(uid).all<MetricRow>();
+  const byItem: Record<string, any[]> = {};
+  for (const m of latest) (byItem[m.item_id] ||= []).push(metricJson(m));
+  const { results: comments } = await c.env.DB.prepare(
+    `SELECT c.*, i.title FROM comments c JOIN items i ON i.id = c.item_id WHERE c.user_id = ? ORDER BY c.created_at DESC LIMIT 100`
+  ).bind(uid).all<CommentRow>();
+  const unseen = await c.env.DB.prepare("SELECT COUNT(*) n FROM comments WHERE user_id = ? AND seen = 0").bind(uid).first<{ n: number }>();
+  return c.json({
+    metrics: byItem,
+    comments: comments.map(commentJson),
+    unseenComments: unseen?.n || 0,
+    status: await resultsStatus(c.env, uid),
+    insights: { ...(await readiness(c.env, uid)), latest: await cachedInsights(c.env, uid) },
+  });
+});
+
+// One post: every snapshot (to show growth) and its comments.
+app.get("/v1/items/:id/results", async (c) => {
+  const uid = c.get("uid");
+  const id = c.req.param("id");
+  const { results: history } = await c.env.DB.prepare(
+    "SELECT * FROM metrics WHERE item_id = ? AND user_id = ? ORDER BY fetched_at"
+  ).bind(id, uid).all<MetricRow>();
+  const { results: comments } = await c.env.DB.prepare(
+    "SELECT * FROM comments WHERE item_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 200"
+  ).bind(id, uid).all<CommentRow>();
+  return c.json({ history: history.map(metricJson), comments: comments.map(commentJson) });
+});
+
+// Check one post now (pull to refresh on its page).
+app.post("/v1/items/:id/results/refresh", async (c) => {
+  const uid = c.get("uid");
+  const row = await loadRow(c.env, uid, c.req.param("id"));
+  if (!row) throw new HttpError(404, "not_found", "That post isn't on your calendar anymore.");
+  await checkItem(c.env, row);
+  return c.json({ ok: true });
+});
+
+// Check everything posted in the last 30 days on the next run (within 5 minutes).
+app.post("/v1/results/refresh", async (c) => {
+  const uid = c.get("uid");
+  await c.env.DB.prepare(
+    `UPDATE items SET metrics_next_at = ? WHERE user_id = ? AND metrics_checks > 0
+       AND COALESCE(ig_due_at, yt_due_at, publish_at, 0) > ?`
+  ).bind(nowSec(), uid, nowSec() - 30 * 86400).run();
+  return c.json({ ok: true });
+});
+
+app.post("/v1/comments/seen", async (c) => {
+  const uid = c.get("uid");
+  await c.env.DB.prepare("UPDATE comments SET seen = 1 WHERE user_id = ? AND seen = 0").bind(uid).run();
+  return c.json({ ok: true });
+});
+
+// Ask Claude for fresh "What's working" findings (once enough posts have results).
+app.post("/v1/insights/refresh", async (c) => {
+  const uid = c.get("uid");
+  const body = await c.req.json<{ timeZone?: string }>().catch(() => ({} as { timeZone?: string }));
+  let tz = body.timeZone || "UTC";
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); } catch { tz = "UTC"; }
+  return c.json(await computeInsights(c.env, uid, tz));
+});
+
 /* ---------- Claude ---------- */
 
 app.post("/v1/claude", async (c) => {
@@ -526,5 +628,6 @@ export default {
   fetch: app.fetch,
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(runPublisher(env).then((r) => console.log("publisher", JSON.stringify(r))));
+    ctx.waitUntil(runMetrics(env).then((n) => console.log("metrics", n)).catch((e) => console.log("metrics failed", String(e))));
   },
 };
