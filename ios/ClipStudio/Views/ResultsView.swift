@@ -22,6 +22,8 @@ struct ResultsView: View {
         NavigationStack {
             List {
                 problems
+                followersSection
+                topFollowersSection
                 totalsSection
                 WhatsWorkingSection()
                 topPostsSection
@@ -64,6 +66,77 @@ struct ResultsView: View {
             Text(text).font(.footnote)
         } icon: {
             Image(systemName: icon).foregroundStyle(tint)
+        }
+    }
+
+    // MARK: followers
+
+    @ViewBuilder
+    private var followersSection: some View {
+        let ig = results.instagramAudience, yt = results.youtubeAudience
+        if ig != nil || yt != nil {
+            Section {
+                HStack(spacing: 10) {
+                    if let ig {
+                        AudienceTile(label: "Instagram followers", icon: "camera.fill", tint: Theme.accent, audience: ig)
+                    }
+                    if let yt {
+                        AudienceTile(label: "YouTube subscribers", icon: "play.rectangle.fill", tint: .red, audience: yt)
+                    }
+                }
+                .padding(.vertical, 4)
+                let bars = (ig?.days.map { GainBar(platform: "Instagram", day: $0.day, gained: $0.gained) } ?? [])
+                    + (yt?.days.map { GainBar(platform: "YouTube", day: $0.day, gained: $0.gained) } ?? [])
+                if !bars.isEmpty {
+                    Chart(bars) { b in
+                        BarMark(x: .value("Day", b.day, unit: .day), y: .value("New", b.gained))
+                            .foregroundStyle(by: .value("Platform", b.platform))
+                    }
+                    .chartForegroundStyleScale(["Instagram": Theme.accent, "YouTube": Color.red])
+                    .chartLegend(position: .bottom)
+                    .frame(height: 150)
+                    .padding(.vertical, 4)
+                }
+            } header: {
+                Label("New followers", systemImage: "person.badge.plus")
+            } footer: {
+                Text("New followers and subscribers each day for the last 30 days. Instagram only reports daily new followers for accounts with 100+ followers.")
+            }
+        }
+    }
+
+    /// The posts that brought the most new followers and subscribers.
+    @ViewBuilder
+    private var topFollowersSection: some View {
+        let ranked = posted.compactMap { p in results.followersBrought(p).map { RankedPost(post: p, brought: $0) } }
+            .filter { $0.brought.count > 0 }
+            .sorted { $0.brought.count > $1.brought.count }
+        if !ranked.isEmpty {
+            Section {
+                ForEach(ranked.prefix(5)) { r in
+                    let post = r.post, brought = r.brought
+                    Button { open = post } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(post.title.isEmpty ? "Untitled" : post.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                if let at = post.publishAt {
+                                    Text(at.formatted(.dateTime.month(.abbreviated).day())).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Text(brought.label)
+                                .font(.headline.monospacedDigit())
+                                .foregroundStyle(.green)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("Posts that brought followers")
+            } footer: {
+                Text("YouTube subscribers and Instagram follows from photos and carousels are exact. Instagram doesn't count follows per reel, so for reels (≈) it's the followers gained the day it posted and the next.")
+            }
         }
     }
 
@@ -165,6 +238,7 @@ struct WhatsWorkingSection: View {
                         Text(f.detail).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                guidance("New followers", i.followers, icon: "person.badge.plus")
                 guidance("On-screen text", i.onScreenText, icon: "textformat")
                 guidance("Captions", i.captions, icon: "text.quote")
                 guidance("Length", i.length, icon: "timer")
@@ -211,6 +285,42 @@ struct WhatsWorkingSection: View {
                 Text(text).font(.footnote)
             }
         }
+    }
+}
+
+/// One day's new followers on one platform, for the chart.
+struct GainBar: Identifiable {
+    let platform: String
+    let day: Date
+    let gained: Int
+    var id: String { "\(platform)-\(day.timeIntervalSince1970)" }
+}
+
+struct RankedPost: Identifiable {
+    let post: Post
+    let brought: FollowersBrought
+    var id: String { post.id }
+}
+
+struct AudienceTile: View {
+    let label: String
+    let icon: String
+    let tint: Color
+    let audience: Audience
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label(label, systemImage: icon)
+                .font(.caption2).foregroundStyle(tint).lineLimit(1)
+            Text(audience.total.map { shortCount($0) } ?? "–").font(.title2.weight(.semibold).monospacedDigit())
+            if let g = audience.gained30 {
+                Text("\(g >= 0 ? "+" : "")\(g) in 30 days")
+                    .font(.caption.weight(.semibold)).foregroundStyle(g > 0 ? .green : .secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -280,6 +390,13 @@ struct MetricsLine: View {
             item("eye", m.views)
             item("heart", m.likes)
             item("bubble.left", m.comments)
+            if let n = m.newFollowers {
+                HStack(spacing: 2) {
+                    Image(systemName: "person.badge.plus")
+                    Text("+\(n)")
+                }
+                .foregroundStyle(n > 0 ? Color.green : Color.secondary)
+            }
             if m.isInstagram {
                 item("bookmark", m.saves)
             } else if let pct = m.watchPct {
@@ -358,6 +475,7 @@ struct PostResultsView: View {
                 if loading && history.isEmpty {
                     Section { HStack { ProgressView(); Text("Loading results…") } }
                 }
+                followersBroughtSection
                 if let ig = latest("instagram") { platformSection(ig, title: "Instagram", link: post.permalink) }
                 if let yt = latest("youtube") { platformSection(yt, title: "YouTube Shorts", link: post.youtube.url) }
                 if history.contains(where: { $0.views != nil }) {
@@ -390,6 +508,46 @@ struct PostResultsView: View {
             }
             .refreshable { await load(refresh: true) }
             .task { await load(refresh: false) }
+        }
+    }
+
+    @ViewBuilder
+    private var followersBroughtSection: some View {
+        let ig = latest("instagram"), yt = latest("youtube")
+        let reelEstimate = ig != nil && ig?.follows == nil ? post.publishAt.flatMap { ResultsStore.shared.instagramAudience?.gainedAround($0) } : nil
+        if ig?.follows != nil || yt?.subsGained != nil || reelEstimate != nil {
+            Section {
+                if let n = yt?.newFollowers {
+                    followerRow("YouTube subscribers from this video", value: "\(n >= 0 ? "+" : "")\(n)", icon: "play.rectangle.fill", tint: .red)
+                }
+                if let n = ig?.follows {
+                    followerRow("Instagram follows from this post", value: "+\(n)", icon: "camera.fill", tint: Theme.accent)
+                }
+                if let v = ig?.profileVisits {
+                    followerRow("Profile visits from this post", value: shortCount(v), icon: "person.crop.circle", tint: Theme.accent)
+                }
+                if let n = reelEstimate {
+                    followerRow("Instagram followers gained the day it posted and the next", value: "≈ +\(n)", icon: "camera.fill", tint: Theme.accent)
+                }
+            } header: {
+                Label("New followers", systemImage: "person.badge.plus")
+            } footer: {
+                if reelEstimate != nil {
+                    Text("Instagram doesn't count follows per reel, so this is your whole account's new followers around when it posted.")
+                }
+            }
+        }
+    }
+
+    private func followerRow(_ label: String, value: String, icon: String, tint: Color) -> some View {
+        HStack {
+            Label {
+                Text(label).font(.footnote)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(tint)
+            }
+            Spacer()
+            Text(value).font(.headline.monospacedDigit()).foregroundStyle(.green)
         }
     }
 

@@ -224,19 +224,16 @@ struct MonthCalendarView: View {
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                     if dayPosts.count > 1 {
-                        let n = (dayPosts.firstIndex { $0.id == pagePost } ?? 0) + 1
-                        Label("\(n) of \(dayPosts.count)", systemImage: "chevron.up.chevron.down")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                        Text("\(dayPosts.count) posts").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding(.horizontal)
                 if dayPosts.isEmpty {
                     Text("Nothing on this day.").font(.subheadline).foregroundStyle(.secondary).padding(.horizontal)
                 } else {
-                    // One post per page: swipe up or down to snap to the next.
+                    // The day's posts one after another (scrolls normally if they don't fit).
                     ScrollView(.vertical) {
-                        LazyVStack(spacing: 0) {
+                        VStack(spacing: 10) {
                             ForEach(dayPosts) { post in
                                 PostRow(post: post)
                                     .padding(12)
@@ -246,17 +243,12 @@ struct MonthCalendarView: View {
                                     .onTapGesture { if post.isEditable || post.isFullyPosted { editing = post } }
                                     .contextMenu { PostMenu(post: post, editing: $editing) }
                                     .padding(.horizontal)
-                                    .frame(maxHeight: .infinity, alignment: .top)
-                                    .containerRelativeFrame(.vertical)
-                                    .id(post.id)
                             }
                         }
-                        .scrollTargetLayout()
+                        .padding(.bottom, 12)
                     }
-                    .scrollTargetBehavior(.paging)
-                    .scrollIndicators(.hidden)
-                    .scrollPosition(id: $pagePost)
-                    .id(cal.startOfDay(for: day))  // start at the first post when the day changes
+                    .scrollBounceBehavior(.basedOnSize)
+                    .id(cal.startOfDay(for: day))  // start at the top when the day changes
                 }
             }
             .padding(.top, 8)
