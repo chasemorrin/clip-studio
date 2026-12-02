@@ -76,6 +76,8 @@ enum IdeaGenerator {
         the idea in 1–2 sentences, what to film (concrete shots), a ready-to-post caption (2–4 sentences, \
         then 3–5 relevant hashtags), and why it works for his audience.
         """
+        let learned = PerformanceNotes.promptSection
+        if !learned.isEmpty { p += "\n" + learned }
         if !avoid.isEmpty {
             p += "\n\nHe already has these ideas, so don't repeat them:\n" + avoid.prefix(40).map { "- \($0)" }.joined(separator: "\n")
         }

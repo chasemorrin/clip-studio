@@ -43,6 +43,7 @@ struct MainTabs: View {
     @State private var tab = 0
     @ObservedObject private var ideaLink = IdeaLink.shared
     @ObservedObject private var calendarLink = CalendarLink.shared
+    @ObservedObject private var results = ResultsStore.shared
 
     var body: some View {
         TabView(selection: $tab) {
@@ -55,6 +56,10 @@ struct MainTabs: View {
             IdeasView()
                 .tabItem { Label("Ideas", systemImage: "lightbulb") }
                 .tag(2)
+            ResultsView()
+                .tabItem { Label("Results", systemImage: "chart.bar.xaxis") }
+                .badge(results.unseenComments)
+                .tag(4)
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(3)
@@ -74,7 +79,9 @@ struct MainTabs: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, ShareInbox.hasItems { tab = 0 }
+            if phase == .active { Task { await results.load() } }
         }
+        .task { await results.load() }
     }
 }
 

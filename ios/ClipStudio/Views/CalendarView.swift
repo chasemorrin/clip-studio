@@ -105,7 +105,13 @@ struct CalendarView: View {
             }
             .sheet(item: $editing) { post in
                 Group {
-                    if post.isIdea { IdeaDetailView(idea: post) } else { PostEditSheet(post: post) }
+                    if post.isIdea {
+                        IdeaDetailView(idea: post)
+                    } else if post.isFullyPosted {
+                        PostResultsView(post: post)
+                    } else {
+                        PostEditSheet(post: post)
+                    }
                 }
                 .withJobBanner()
             }
@@ -197,7 +203,7 @@ struct CalendarView: View {
             .background(target ? Theme.accent.opacity(0.25) : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(target ? Theme.accent : Color.clear, lineWidth: 2))
             .contentShape(RoundedRectangle(cornerRadius: 14))
-            .onTapGesture { if post.isEditable { editing = post } }
+            .onTapGesture { if post.isEditable || post.isFullyPosted { editing = post } }
             .contextMenu { PostMenu(post: post, editing: $editing) }
     }
 
@@ -307,6 +313,7 @@ struct MenuLabel: View {
 
 struct PostRow: View {
     let post: Post
+    @ObservedObject private var results = ResultsStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -338,6 +345,10 @@ struct PostRow: View {
             }
             if let e = post.youtube.error {
                 Text("YouTube: \(e)").font(.footnote).foregroundStyle(post.youtube.state == .failed ? Color.red : Color.orange)
+            }
+            // How it's doing (once posted and checked).
+            ForEach((results.metrics[post.id] ?? []).sorted { $0.platform < $1.platform }) { m in
+                MetricsLine(m: m)
             }
             if post.permalink != nil || post.youtube.url != nil {
                 HStack(spacing: 14) {
