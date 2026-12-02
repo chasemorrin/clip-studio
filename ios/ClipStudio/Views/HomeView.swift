@@ -207,6 +207,8 @@ struct HomeView: View {
             .padding(.top, 28)
             .padding(.bottom, 40)
           }
+            // A page that fits on screen doesn't scroll, so it can't spring back.
+            .scrollBounceBehavior(.basedOnSize)
             .navigationTitle("Clips")
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $footage) { f in ProjectView(url: f.url, useClaude: f.useClaude, assetID: f.assetID) }
@@ -313,7 +315,9 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, minHeight: listMinHeight, alignment: .topLeading)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
-        .onDisappear { listMinHeight = 0 }
+        // Let go of the held height once no filter is on (the full list is tall again anyway).
+        .onChange(of: starredOnly) { _, _ in releaseHoldIfUnfiltered() }
+        .onChange(of: scheduleFilterRaw) { _, _ in releaseHoldIfUnfiltered() }
         .task(id: StarredKey(on: starredOnly, filter: scheduleFilterRaw, projects: store.projects)) { loadStarred() }
     }
 
@@ -362,6 +366,10 @@ struct HomeView: View {
     /// Keeps the list at least as tall as it is now, so a shorter filtered list doesn't scroll the page.
     private func holdHeight() {
         listMinHeight = max(listMinHeight, listHeight)
+    }
+
+    private func releaseHoldIfUnfiltered() {
+        if !starredOnly && scheduleFilter == .all { listMinHeight = 0 }
     }
 
     /// "Showing 4 of 12 videos" when a filter is on.
