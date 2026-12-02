@@ -127,9 +127,11 @@ async function checkInstagram(env: Env, acct: IgAccount & { insights_error?: str
       insightsError = null;
       break;
     } catch (e) {
+      // Keep Instagram's own words too, so a wrong or missing permission is easy to spot.
+      const said = e instanceof Error ? e.message : String(e);
       insightsError = isPermissionError(e)
-        ? "Reconnect Instagram in Settings and allow Clip Studio to see your insights."
-        : e instanceof Error ? e.message : String(e);
+        ? `Reconnect Instagram in Settings and allow Clip Studio to see your insights. (Instagram said: ${said})`
+        : `Couldn't get Instagram insights: ${said}`;
       if (isPermissionError(e)) break; // a smaller set won't help
     }
   }
