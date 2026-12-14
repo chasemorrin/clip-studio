@@ -20,6 +20,7 @@ struct ResultsView: View {
 
     var body: some View {
         NavigationStack {
+          ScrollViewReader { proxy in
             List {
                 problems
                 followersSection
@@ -33,7 +34,25 @@ struct ResultsView: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                PageHeader(title: "Results").background(Color(.systemGroupedBackground), ignoresSafeAreaEdges: .top)
+                PageHeader(title: "Results") {
+                    if results.unseenComments > 0 {
+                        // New comments: tap to jump down to them.
+                        Button {
+                            let target = results.comments.prefix(30).first(where: { !$0.seen })?.id ?? "comments"
+                            withAnimation { proxy.scrollTo(target, anchor: .top) }
+                        } label: {
+                            Label("\(results.unseenComments) new", systemImage: "bubble.left.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .foregroundStyle(.black)
+                                .background(Theme.accent, in: Capsule())
+                        }
+                        .accessibilityLabel("\(results.unseenComments) new comments. Show them.")
+                        .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: results.unseenComments)
+                .background(Color(.systemGroupedBackground), ignoresSafeAreaEdges: .top)
             }
             .navigationTitle("Results")
             .toolbar(.hidden, for: .navigationBar)
@@ -46,6 +65,7 @@ struct ResultsView: View {
                 await results.load()
             }
             .sheet(item: $open) { post in PostResultsView(post: post).withJobBanner() }
+          }
         }
     }
 
@@ -166,7 +186,7 @@ struct ResultsView: View {
             Text("Last 30 days")
         } footer: {
             if !posted.isEmpty {
-                Text("Instagram and YouTube together. Pull down to check for new numbers.")
+                Text("Instagram and YouTube together. Pull down to update everything.")
             }
         }
     }
@@ -189,6 +209,7 @@ struct ResultsView: View {
             Section {
                 ForEach(results.comments.prefix(30)) { c in
                     CommentRow(comment: c, showPost: true, link: link(for: c))
+                        .id(c.id)
                 }
             } header: {
                 HStack {
@@ -200,6 +221,7 @@ struct ResultsView: View {
             } footer: {
                 Text("To reply, tap a comment to open the post in Instagram or YouTube.")
             }
+            .id("comments")
             .onAppear {
                 // Counted as seen once you've had a look.
                 Task {
@@ -579,7 +601,10 @@ struct PostResultsView: View {
                 }
             }
             .padding(.vertical, 4)
-            if let link { Link("Open on \(m.isInstagram ? "Instagram" : "YouTube")", destination: link).font(.footnote) }
+            if let link {
+                Link("Open on \(m.isInstagram ? "Instagram" : "YouTube")", destination: link).font(.footnote)
+                    .foregroundStyle(m.isInstagram ? Theme.accent : .red)
+            }
         } header: {
             HStack {
                 Image(systemName: m.isInstagram ? "camera.fill" : "play.rectangle.fill")

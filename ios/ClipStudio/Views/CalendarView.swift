@@ -203,7 +203,7 @@ struct CalendarView: View {
             .background(target ? Theme.accent.opacity(0.25) : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(target ? Theme.accent : Color.clear, lineWidth: 2))
             .contentShape(RoundedRectangle(cornerRadius: 14))
-            .onTapGesture { if post.isEditable || post.isFullyPosted { editing = post } }
+            .onTapGesture { editing = post }  // posting ones open too (read-only until done)
             .contextMenu { PostMenu(post: post, editing: $editing) }
     }
 
@@ -353,7 +353,7 @@ struct PostRow: View {
             if post.permalink != nil || post.youtube.url != nil {
                 HStack(spacing: 14) {
                     if let link = post.permalink { Link("Open on Instagram", destination: link) }
-                    if let link = post.youtube.url { Link("Open on YouTube", destination: link) }
+                    if let link = post.youtube.url { Link("Open on YouTube", destination: link).foregroundStyle(.red) }
                 }
                 .font(.footnote)
             }
@@ -479,10 +479,22 @@ struct PostEditSheet: View {
                         }
                     }
                 }
+                if !current.isEditable && !current.isFullyPosted {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Posting now. You can change it again once it's up.")
+                                .font(.subheadline)
+                        }
+                    }
+                }
+                Group {
                 Section("Title") {
                     TextField("Title", text: $title)
                 }
-                WhenSection(when: $when, earliest: earliest, excluding: post.id)
+                WhenSection(when: $when, earliest: earliest, excluding: post.id,
+                            postNow: current.isEditable && (autoPost || youtube) ? { Task { await postNow(.all) } } : nil,
+                            busy: saving)
                 if movedDay {
                     PushBackSection(day: when, excluding: post.id, isOn: $pushBack)
                 }
@@ -494,6 +506,8 @@ struct PostEditSheet: View {
                                           hashtags: $youtubeTags, compact: true, editableTitle: true,
                                           instagramCaption: caption)
                 }
+                }
+                .disabled(!current.isEditable)
                 if !current.media.isEmpty {
                     Section {
                         Button {
@@ -532,7 +546,7 @@ struct PostEditSheet: View {
                         }
                         dismiss()
                     }
-                    .disabled(saving || !hasChanges)
+                    .disabled(saving || !hasChanges || !current.isEditable)
                 }
             }
             .onAppear {
@@ -571,7 +585,12 @@ extension PostEditSheet {
             try await posts.update(current, title: title, publishAt: when, caption: caption, autoPost: autoPost,
                                    youtube: session.youtubeChannel != nil ? youtube : nil, youtubeTitle: fullYouTubeTitle,
                                    youtubeDescription: youtubeDescription)
-            try await posts.postNow(id: post.id, instagram: target == .instagram, youtube: target == .youtube)
+            if target == .all {
+                try await posts.postNow(id: post.id, all: true)
+                CalendarLink.shared.show(Date())
+            } else {
+                try await posts.postNow(id: post.id, instagram: target == .instagram, youtube: target == .youtube)
+            }
             dismiss()
         } catch {
             self.error = error.localizedDescription

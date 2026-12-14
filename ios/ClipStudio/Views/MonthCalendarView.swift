@@ -240,7 +240,7 @@ struct MonthCalendarView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
                                     .contentShape(Rectangle())
-                                    .onTapGesture { if post.isEditable || post.isFullyPosted { editing = post } }
+                                    .onTapGesture { editing = post }  // posting ones open too (read-only until done)
                                     .contextMenu { PostMenu(post: post, editing: $editing) }
                                     .padding(.horizontal)
                             }

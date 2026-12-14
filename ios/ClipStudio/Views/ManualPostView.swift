@@ -161,7 +161,8 @@ struct ManualPostView: View {
                 } footer: {
                     Text("Added at the end of the caption.")
                 }
-                WhenSection(when: $when)
+                WhenSection(when: $when,
+                            postNow: (instagramConnected && autoPost) || toYouTube ? { Task { await run(now: .all) } } : nil)
                 PushBackSection(day: when, excluding: IdeaLink.shared.idea?.id, isOn: $pushBack)
                 InstagramPostSection(autoPost: $autoPost, busy: working != nil,
                                      postNow: { Task { await run(now: .instagram) } })

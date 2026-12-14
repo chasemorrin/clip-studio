@@ -80,6 +80,37 @@ export async function runAudience(env: Env, limit = 2): Promise<number> {
   return ig.length + yt.length;
 }
 
+/** Pull to refresh on the Results tab: followers now, plus the newest posts now (the rest on the next run). */
+export async function refreshUser(env: Env, uid: string, maxPosts = 8): Promise<void> {
+  const ig = await env.DB.prepare("SELECT * FROM ig_accounts WHERE user_id = ?").bind(uid).first<IgAccount>();
+  if (ig) {
+    try { await instagramAudience(env, ig); } catch (e) { console.log("refresh audience ig", String(e)); }
+    await markAudience(env, uid, "instagram");
+  }
+  const yt = await env.DB.prepare("SELECT * FROM yt_accounts WHERE user_id = ?").bind(uid).first<YtAccount & { scopes: string | null }>();
+  if (yt) {
+    try { await youtubeAudience(env, yt); } catch (e) { console.log("refresh audience yt", String(e)); }
+    await markAudience(env, uid, "youtube");
+  }
+  const since = nowSec() - 30 * 86400;
+  const { results } = await env.DB.prepare(
+    `SELECT id, user_id, publish_at, ig_due_at, yt_due_at, post_state, ig_media_id, yt_state, yt_video_id, metrics_checks
+     FROM items WHERE user_id = ?
+       AND ((post_state = 'posted' AND ig_media_id IS NOT NULL) OR (yt_state = 'posted' AND yt_video_id IS NOT NULL))
+       AND COALESCE(ig_due_at, yt_due_at, publish_at, 0) > ?
+     ORDER BY COALESCE(ig_due_at, yt_due_at, publish_at, 0) DESC`
+  ).bind(uid, since).all<Row>();
+  for (const row of results.slice(0, maxPosts)) {
+    try { await checkItem(env, row); } catch (e) { console.log("refresh item", row.id, String(e)); }
+  }
+  // Older ones: on the next run (within 5 minutes).
+  const rest = results.slice(maxPosts).map((r) => r.id);
+  if (rest.length) {
+    await env.DB.prepare(`UPDATE items SET metrics_next_at = ? WHERE user_id = ? AND id IN (${rest.map(() => "?").join(",")})`)
+      .bind(nowSec(), uid, ...rest).run();
+  }
+}
+
 async function markAudience(env: Env, uid: string, platform: string, total?: number | null) {
   if (total !== undefined) {
     await env.DB.prepare(

@@ -340,8 +340,11 @@ final class PostsStore: ObservableObject {
 
     /// Start publishing right away instead of waiting for the scheduled time.
     /// Posts right away. By default: Instagram, plus YouTube when it's switched on for the post.
-    func postNow(id: String, instagram: Bool? = nil, youtube: Bool? = nil) async throws {
-        var body: [String: Any] = [:]
+    /// `all`: every platform that's switched on for the post.
+    func postNow(id: String, instagram: Bool? = nil, youtube: Bool? = nil, all: Bool = false) async throws {
+        // Today on this phone, so the post lands on the right day on the calendar.
+        var body: [String: Any] = ["date": PostingSchedule.dayKey(Date())]
+        if all { body["all"] = true }
         if let instagram { body["instagram"] = instagram }
         if let youtube { body["youtube"] = youtube }
         try await APIClient.shared.request("POST", "v1/items/\(id)/publish-now", json: body)

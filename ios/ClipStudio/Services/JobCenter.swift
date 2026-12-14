@@ -358,6 +358,10 @@ enum PostJobs {
             report("Sending to YouTube…", nil)
             try await posts.postNow(id: id, instagram: false, youtube: true)
             return "Posting to YouTube now"
+        case .all:
+            report("Posting…", nil)
+            try await posts.postNow(id: id, all: true)
+            return "Posting now"
         case nil:
             if pushBack {
                 report("Moving the other posts back…", nil)

@@ -217,14 +217,26 @@ struct ProjectView: View {
                         Text("Saved in Your footage on the Clips tab, so you can come back to these clips anytime.")
                     }
                 }
-                Section("Tap a clip to watch, adjust and export it") {
+                Section {
                     ForEach($model.clips) { $clip in
                         NavigationLink {
                             ClipEditorView(clip: $clip, analysis: a)
                         } label: {
                             ClipRow(clip: clip)
                         }
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                let id = clip.id
+                                withAnimation { model.clips.removeAll { $0.id == id } }
+                            } label: {
+                                MenuLabel(title: "Delete clip", icon: "trash", color: .systemRed)
+                            }
+                        }
                     }
+                } header: {
+                    Text("Tap a clip to watch, adjust and export it")
+                } footer: {
+                    Text("Touch and hold a clip to delete it.")
                 }
                 let keptCount = model.clips.filter { $0.keep && $0.scheduledFor == nil }.count
                 Section {

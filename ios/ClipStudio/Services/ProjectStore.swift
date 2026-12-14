@@ -148,6 +148,19 @@ final class ProjectStore: ObservableObject {
         return try? JSONDecoder().decode([ClipSuggestion].self, from: data)
     }
 
+    /// Removes one clip from a video's saved clips (anything already scheduled stays on the calendar).
+    func deleteClip(_ clipID: UUID, from projectID: UUID) {
+        guard var list = clips(for: projectID), let i = projects.firstIndex(where: { $0.id == projectID }) else { return }
+        list.removeAll { $0.id == clipID }
+        if let data = try? JSONEncoder().encode(list) {
+            try? data.write(to: file(projectID, "clips"), options: .atomic)
+        }
+        projects[i].clipCount = list.count
+        projects[i].keptCount = list.filter(\.keep).count
+        projects[i].scheduledCount = list.filter { $0.scheduledFor != nil }.count
+        writeIndex()
+    }
+
     func analysis(for project: SavedProject, url: URL) -> VideoAnalysis? {
         guard let data = try? Data(contentsOf: file(project.id, "analysis")),
               let cached = try? PropertyListDecoder().decode(CachedAnalysis.self, from: data) else { return nil }

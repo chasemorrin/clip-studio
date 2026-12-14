@@ -72,6 +72,7 @@ struct HomeView: View {
     @ObservedObject private var ideaLink = IdeaLink.shared
     @State private var openSaved: OpenSaved?
     @State private var confirmDelete: SavedProject?
+    @State private var confirmDeleteClip: StarredClip?
     // Your footage filters (remembered between visits).
     @AppStorage("footageStarredOnly") private var starredOnly = false
     @AppStorage("footageScheduleFilter") private var scheduleFilterRaw = ScheduleFilter.all.rawValue
@@ -131,6 +132,15 @@ struct HomeView: View {
             .confirmationDialog("Remove this video's clips?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
                                 titleVisibility: .visible, presenting: confirmDelete) { p in
                 Button("Remove", role: .destructive) { store.delete(p.id) }
+            } message: { _ in
+                Text("The video stays in Photos and anything already scheduled stays on your calendar.")
+            }
+            .confirmationDialog("Delete this clip?", isPresented: Binding(get: { confirmDeleteClip != nil }, set: { if !$0 { confirmDeleteClip = nil } }),
+                                titleVisibility: .visible, presenting: confirmDeleteClip) { item in
+                Button("Delete", role: .destructive) {
+                    store.deleteClip(item.clip.id, from: item.project.id)
+                    starred.removeAll { $0.id == item.id }
+                }
             } message: { _ in
                 Text("The video stays in Photos and anything already scheduled stays on your calendar.")
             }
@@ -316,6 +326,11 @@ struct HomeView: View {
                     ForEach(group.items) { item in
                         Button { openSaved = OpenSaved(project: item.project, clipID: item.clip.id) } label: { starredRow(item) }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) { confirmDeleteClip = item } label: {
+                                    MenuLabel(title: "Delete clip", icon: "trash", color: .systemRed)
+                                }
+                            }
                     }
                 }
             } else {

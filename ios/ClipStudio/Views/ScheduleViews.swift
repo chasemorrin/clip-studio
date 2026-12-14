@@ -2,8 +2,9 @@ import SwiftUI
 
 private let whenFormat: Date.FormatStyle = .dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()
 
-/// Which platform to post to right away (the other keeps its scheduled time).
-enum PostNowTarget { case instagram, youtube }
+/// What to post right away: one platform (the other keeps its scheduled time), or everything
+/// that's switched on for the post (the whole post moves to now).
+enum PostNowTarget { case instagram, youtube, all }
 
 /// Schedule one clip: makes it (if needed), uploads it and puts it on the calendar.
 struct ScheduleSheet: View {
@@ -33,7 +34,9 @@ struct ScheduleSheet: View {
                 Section {
                     LabeledContent(clip.title, value: String(format: "%.0f s", clip.length))
                 }
-                WhenSection(when: $when, nextSlot: nextSlot)
+                WhenSection(when: $when, nextSlot: nextSlot,
+                            postNow: (instagramConnected && autoPost) || toYouTube ? { schedule(now: .all) } : nil,
+                            busy: working != nil)
                 PushBackSection(day: when, excluding: IdeaLink.shared.idea?.id, isOn: $pushBack)
                 InstagramPostSection(autoPost: $autoPost, busy: working != nil,
                                      postNow: { schedule(now: .instagram) }, captionText: clip.fullCaption)
@@ -94,7 +97,7 @@ struct ScheduleSheet: View {
                                          youtubeTitle: YouTubeText.title(youtubeTitle, tags: ytTags),
                                          now: now, pushBack: now == nil && pushBack)
         JobCenter.shared.add(snapshot.title, clipID: snapshot.id, work: work)
-        clip.scheduledFor = when
+        clip.scheduledFor = now == nil ? when : Date()
         dismiss()
         CalendarLink.shared.show(now == nil ? when : Date())
     }
@@ -106,6 +109,9 @@ struct WhenSection: View {
     var nextSlot: Date? = nil
     var earliest: Date = Date()
     var excluding: String? = nil
+    /// Posts to everything that's switched on (Instagram and/or YouTube) right away, dated today.
+    var postNow: (() -> Void)? = nil
+    var busy = false
 
     var body: some View {
         Section {
@@ -113,10 +119,17 @@ struct WhenSection: View {
             if let nextSlot, abs(nextSlot.timeIntervalSince(when)) > 60 {
                 Button("Use next open slot: \(nextSlot.formatted(whenFormat))") { when = nextSlot }
             }
+            if let postNow {
+                Button(action: postNow) {
+                    Label("Post now", systemImage: "paperplane.fill")
+                }
+                .disabled(busy)
+            }
         } header: {
             Text("When")
         } footer: {
-            Text("Change your posting days and time in Settings.")
+            Text(postNow != nil ? "Post now sends it to Instagram and YouTube (whichever are on) right away and puts it on today. Change your posting days and time in Settings."
+                 : "Change your posting days and time in Settings.")
         }
     }
 }
@@ -330,7 +343,7 @@ struct YouTubeStatusView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let url = status.url {
-                Link("Open on YouTube", destination: url).font(.footnote)
+                Link("Open on YouTube", destination: url).font(.footnote).foregroundStyle(.red)
             }
         }
     }

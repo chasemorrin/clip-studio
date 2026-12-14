@@ -4,7 +4,7 @@ import { createSession, readSession, userForAppleSub, verifyAppleToken } from ".
 import { connectWithToken, finishConnect, startConnect } from "./instagram";
 import { runPublisher } from "./publisher";
 import { disconnectYouTube, finishYouTubeConnect, startYouTubeConnect } from "./youtube";
-import { checkItem, loadRow, runMetrics } from "./metrics";
+import { checkItem, loadRow, refreshUser, runMetrics } from "./metrics";
 import { cachedInsights, computeInsights, readiness } from "./insights";
 
 type Vars = { uid: string };
@@ -438,13 +438,9 @@ app.post("/v1/items/:id/results/refresh", async (c) => {
   return c.json({ ok: true });
 });
 
-// Check everything posted in the last 30 days on the next run (within 5 minutes).
+// Pull to refresh: followers and the newest posts right away, older posts on the next run.
 app.post("/v1/results/refresh", async (c) => {
-  const uid = c.get("uid");
-  await c.env.DB.prepare(
-    `UPDATE items SET metrics_next_at = ? WHERE user_id = ? AND metrics_checks > 0
-       AND COALESCE(ig_due_at, yt_due_at, publish_at, 0) > ?`
-  ).bind(nowSec(), uid, nowSec() - 30 * 86400).run();
+  await refreshUser(c.env, c.get("uid"));
   return c.json({ ok: true });
 });
 
@@ -560,9 +556,18 @@ app.get("/instagram/deletion-status", (c) =>
 // to process a video; the timer finishes anything that isn't done within this request.
 app.post("/v1/items/:id/publish-now", async (c) => {
   const uid = c.get("uid");
-  const body = await c.req.json<{ instagram?: boolean; youtube?: boolean }>().catch(() => ({} as { instagram?: boolean; youtube?: boolean }));
+  type Body = { instagram?: boolean; youtube?: boolean; all?: boolean; date?: string };
+  const body = await c.req.json<Body>().catch(() => ({} as Body));
   const cur = await getItem(c.env, uid, c.req.param("id"));
   if (!cur) throw new HttpError(404, "not_found", "That post doesn't exist anymore.");
+  // "Post now" for the whole post: every platform that's switched on for it.
+  if (body.all) {
+    body.instagram = cur.post_state === "queued" || cur.post_state === "failed";
+    body.youtube = cur.yt_state === "queued" || cur.yt_state === "failed";
+    if (!body.instagram && !body.youtube) {
+      throw new HttpError(400, "nothing_on", "Switch on Instagram or YouTube for this post first.");
+    }
+  }
   const media: { type: string }[] = JSON.parse(cur.media || "[]");
   if (!media.length) throw new HttpError(400, "no_media", "There's no clip attached to this post.");
   const igBusy = cur.post_state === "children" || cur.post_state === "publishing";
@@ -586,13 +591,16 @@ app.post("/v1/items/:id/publish-now", async (c) => {
     throw new HttpError(409, "posted", "This post is already up.");
   }
   const now = nowSec();
+  // The phone's own day (the server's clock is UTC, which is tomorrow on a US evening).
+  const today = typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+    ? body.date : new Date(now * 1000).toISOString().slice(0, 10);
   // If the other platform is still scheduled for later, leave the post's time alone and post just this
   // platform now. Otherwise the whole post moves to now, as before.
   const later = (cur.publish_at ?? 0) > now;
   const otherWaits = later && ((!wantIg && cur.post_state === "queued") || (!wantYt && cur.yt_state === "queued"));
   if (!otherWaits) {
     await c.env.DB.prepare("UPDATE items SET publish_at=?, date=?, ig_due_at=NULL, yt_due_at=NULL, updated_at=? WHERE id=?")
-      .bind(now, new Date(now * 1000).toISOString().slice(0, 10), now, cur.id).run();
+      .bind(now, today, now, cur.id).run();
   } else {
     await c.env.DB.prepare("UPDATE items SET updated_at=? WHERE id=?").bind(now, cur.id).run();
   }
