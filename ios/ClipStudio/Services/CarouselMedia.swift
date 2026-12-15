@@ -928,6 +928,15 @@ struct CarouselItemEditor: View {
 
 // MARK: - A post's carousel (Edit Post)
 
+/// The post's clip after re-editing it from Edit Post, waiting for Save: nothing is made or
+/// uploaded until then.
+struct PendingClip {
+    var clip: ClipSuggestion
+    var analysis: VideoAnalysis
+    /// Edited from the original video (in Photos or Your footage), not the posted file.
+    var usingOriginal: Bool
+}
+
 /// One item of a scheduled post while you edit it: already on the server, or newly added here
 /// (or downloaded to edit it), with its own framing at 4:5.
 struct PostEntry: Identifiable, Hashable {
@@ -1049,14 +1058,36 @@ enum PostCarouselSave {
     /// that isn't 4:5 yet into 4:5 when it's a carousel, keeps a tall copy of the first video for YouTube,
     /// and puts it all on the post in the new order.
     @MainActor
-    static func run(_ entries: [PostEntry], post: Post, posts: PostsStore, report: @escaping JobCenter.Report) async throws {
+    static func run(_ entries: [PostEntry], post: Post, posts: PostsStore, clipEdit: PendingClip? = nil,
+                    report: @escaping JobCenter.Report) async throws {
         let carousel = entries.count > 1
         var media: [(key: String, type: String)] = []
         // The tall clip for YouTube stays only while the clip is still in the post, unchanged.
-        var youtube: (key: String, type: String)? = entries.contains(where: { $0.wasFirst && $0.local == nil })
+        var youtube: (key: String, type: String)? = clipEdit == nil && entries.contains(where: { $0.wasFirst && $0.local == nil })
             ? post.youtubeMedia.map { (key: $0.key, type: "youtube") } : nil
         for (i, e) in entries.enumerated() {
             let label = "item \(i + 1) of \(entries.count)"
+            // The post's clip, re-edited: made from its source now, at full height (and 4:5 in a carousel).
+            if e.wasFirst, e.local == nil, let edit = clipEdit {
+                report("Making the clip…", 0)
+                let tall = try await ClipRenderer.render(clip: edit.clip, analysis: edit.analysis) { p in report("Making the clip…", p) }
+                report("Uploading the clip…", nil)
+                let tallUp = try await APIClient.shared.upload(file: tall)
+                try? FileManager.default.removeItem(at: tall)
+                if carousel {
+                    report("Making the clip at 4:5…", 0)
+                    let sq = try await ClipRenderer.renderCarousel(clip: edit.clip, analysis: edit.analysis) { p in
+                        report("Making the clip at 4:5…", p)
+                    }
+                    let up = try await APIClient.shared.upload(file: sq)
+                    try? FileManager.default.removeItem(at: sq)
+                    media.append(up)
+                    youtube = (key: tallUp.key, type: "youtube")
+                } else {
+                    media.append(tallUp)
+                }
+                continue
+            }
             var item = e.local
             if item == nil, let m = e.remote {
                 var keepAsIs = true
@@ -1124,13 +1155,20 @@ enum PostCarouselSave {
             }
         }
         // Back to one video that used to be a carousel's clip: post its tall version as the Reel.
-        if !carousel, let only = entries.first, only.wasFirst, only.local == nil, let tall = post.youtubeMedia {
+        if !carousel, clipEdit == nil, let only = entries.first, only.wasFirst, only.local == nil, let tall = post.youtubeMedia {
             media = [(key: tall.key, type: "video")]
         }
         // The first item moved or changed: the post no longer knows how to re-edit it as a clip.
         let keepsPlan = entries.first?.wasFirst == true && entries.first?.local == nil
+        // A re-edited clip: its new trim, text and framing, and a Reel's cover.
+        let newPlan = clipEdit.flatMap { c in
+            ClipPlan.json(clip: c.clip, assetId: c.usingOriginal ? c.analysis.sourceAssetID : nil,
+                          projectId: c.usingOriginal ? c.analysis.sourceProjectID : nil)
+        }
+        let cover = !carousel ? clipEdit.map { CoverDefaults.ms($0.clip.coverSeconds, length: $0.clip.length) } : nil
         report("Saving…", nil)
-        try await posts.setMedia(post, media: media, youtube: carousel ? youtube : nil, keepsPlan: keepsPlan)
+        try await posts.setMedia(post, media: media, youtube: carousel ? youtube : nil, keepsPlan: keepsPlan,
+                                 plan: keepsPlan ? newPlan : nil, coverMs: cover)
     }
 
     /// The post's clip at 4:5, made from its original video (in Photos or Your footage), or nil if it isn't on this phone.

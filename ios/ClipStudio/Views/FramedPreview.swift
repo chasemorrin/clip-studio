@@ -39,6 +39,8 @@ struct FramedPreview: View {
     var canvas: CGSize = Framing.canvas
     /// A photo to frame instead of the video.
     var image: UIImage? = nil
+    /// False for a preview that only shows (no pinch or drag), e.g. inside a swipeable pager.
+    var interactive = true
     var onTap: () -> Void = {}
 
     @State private var pinchBase: Framing?
@@ -119,7 +121,8 @@ struct FramedPreview: View {
                             framing = f.clamped(for: source, in: canvas)
                         }
                         .onEnded { _ in dragBase = nil }
-                )
+                ),
+                including: interactive ? .all : .none
             )
             .onTapGesture(perform: onTap)
             .animation(.easeInOut(duration: 0.25), value: showText)

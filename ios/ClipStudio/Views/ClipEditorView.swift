@@ -85,6 +85,8 @@ struct ClipEditorView: View {
     var showsCover = true
     /// Editing a carousel item (not the post's clip): the 4:5 frame, and only the video itself.
     var carouselItem = false
+    /// Re-editing from Edit Post: Done hands the edited clip back, and Edit Post's Save makes it.
+    var onSaveLater: ((ClipSuggestion) -> Void)? = nil
     var onSaveToPost: ((URL, ClipSuggestion) async throws -> Void)? = nil
 
     @StateObject private var looper = LoopingPlayer()
@@ -245,7 +247,19 @@ struct ClipEditorView: View {
         .navigationTitle(clip.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if reEditing, let onSaveToPost {
+            if let onSaveLater {
+                // Back to Edit Post with the changes; they're made and uploaded when you tap Save there.
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        looper.pause()
+                        var snapshot = clip
+                        snapshot.framing = framingBinding.wrappedValue
+                        onSaveLater(snapshot)
+                        dismiss()
+                    }
+                    .disabled(!lookChanged)
+                }
+            } else if reEditing, let onSaveToPost {
                 // Re-editing a scheduled post's clip: Save, like the Edit Post screen.
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { saveToPost(onSaveToPost) }
@@ -277,7 +291,7 @@ struct ClipEditorView: View {
     }
 
     /// Editing a clip that's already a post: only the video itself (length, text, framing) changes here.
-    private var reEditing: Bool { onSaveToPost != nil }
+    private var reEditing: Bool { onSaveToPost != nil || onSaveLater != nil }
     /// The output frame: vertical, or 4:5 for a carousel item.
     private var canvas: CGSize { carouselItem ? Framing.carousel : Framing.canvas }
 

@@ -326,11 +326,12 @@ final class PostsStore: ObservableObject {
     /// Changes a post's media (Edit Post's carousel: added, removed or reordered items).
     /// `youtube`: the tall clip kept for YouTube, if any. Files no longer used are removed.
     func setMedia(_ post: Post, media: [(key: String, type: String)], youtube: (key: String, type: String)?,
-                  keepsPlan: Bool = true) async throws {
+                  keepsPlan: Bool = true, plan: [String: Any]? = nil, coverMs: Int? = nil) async throws {
         var items = media.map { ["key": $0.key, "type": $0.type] as [String: Any] }
         if media.count > 1, let youtube { items.append(["key": youtube.key, "type": "youtube"]) }
         var body: [String: Any] = ["media": items]
-        if !keepsPlan { body["plan"] = NSNull() }
+        if !keepsPlan { body["plan"] = NSNull() } else if let plan { body["plan"] = plan }
+        if let coverMs { body["coverMs"] = coverMs }
         let format = media.count > 1 ? "carousel" : (media.first?.type == "video" ? "reel" : "photo")
         body["format"] = format
         let r = try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: body)

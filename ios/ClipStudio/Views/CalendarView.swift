@@ -465,12 +465,48 @@ struct PostEditSheet: View {
     /// Opening the post's clip in the clip editor.
     @State private var reeditClip = false
     @State private var preparingItem = false
+    /// The post's clip, re-edited here and not saved yet (made and uploaded when you tap Save).
+    @State private var pendingClip: PendingClip?
 
     private var editableFields: [String] {
         [title, caption, String(Int(when.timeIntervalSince1970 / 60)), String(autoPost), String(youtube),
          youtubeTitle, youtubeTags]
     }
-    private var mediaChanged: Bool { !originalEntries.isEmpty && entries.map(\.signature) != originalEntries }
+    private var mediaChanged: Bool {
+        pendingClip != nil || (!originalEntries.isEmpty && entries.map(\.signature) != originalEntries)
+    }
+
+    /// What the preview shows for each item: the saved file, or your unsaved version of it.
+    private var previewSpecs: [PreviewSpec] {
+        let carousel = entries.count > 1
+        return entries.map { e -> PreviewSpec in
+            // The post's clip, re-edited: from its original, with the new trim, text and framing.
+            if e.wasFirst, e.local == nil, let p = pendingClip {
+                let c = p.clip, src = p.analysis.sourceSize
+                return PreviewSpec(source: .local(p.analysis.url), isVideo: true, start: c.start, end: c.end,
+                                   framing: carousel ? c.carouselFramingValue(source: src) : (c.framing ?? Framing.automatic(for: src)),
+                                   sourceWidth: src.width, sourceHeight: src.height, text: c.onScreenText, textColor: c.textColor,
+                                   textTop: carousel ? c.carouselTextTop : c.textTopValue, textSeconds: c.textDuration, tall: !carousel)
+            }
+            if let l = e.local {
+                let src = l.sourceSize
+                // One video on its own posts as a vertical Reel; in a carousel, at 4:5.
+                let tall = !carousel && l.isVideo
+                return PreviewSpec(source: .local(l.url), isVideo: l.isVideo, start: l.startValue, end: l.isVideo ? l.endValue : nil,
+                                   framing: tall ? Framing.automatic(for: src) : l.framingValue,
+                                   sourceWidth: src.width, sourceHeight: src.height, text: l.isVideo ? l.textValue : "",
+                                   textColor: l.textColor,
+                                   textTop: tall ? l.textTopValue * Double(Framing.canvas.height / Framing.carousel.height) : l.textTopValue,
+                                   textSeconds: l.textDuration, tall: tall)
+            }
+            // Back to just the clip: its original full-height version (kept for YouTube).
+            if !carousel, e.wasFirst, let tall = current.youtubeMedia {
+                return PreviewSpec(source: .remote(tall), isVideo: true, tall: true)
+            }
+            let m = e.remote ?? MediaRef(key: "", type: "video")
+            return PreviewSpec(source: .remote(m), isVideo: m.isVideo, tall: !carousel && m.isVideo)
+        }
+    }
     private var hasChanges: Bool { !original.isEmpty && (editableFields != original || mediaChanged) }
 
     /// What the link under the preview says: the clip, or the carousel item that's showing.
@@ -565,9 +601,9 @@ struct PostEditSheet: View {
                         .background(Color.black.opacity(0.25))
                         .listRowInsets(EdgeInsets())
                         .transition(.opacity)
-                    } else if entries.count > 1 {
-                        // A carousel (saved, or being made here): swipe through the items as they'll post.
-                        CarouselEntriesPager(entries: entries, files: $entryFiles, page: $page, holder: preview)
+                    } else if !entries.isEmpty {
+                        // The post as it will go out, with your changes (saved when you tap Save).
+                        PostItemsPreview(specs: previewSpecs, files: $entryFiles, page: $page, holder: preview)
                             .listRowInsets(EdgeInsets())
                             .transition(.opacity)
                     } else {
@@ -659,9 +695,10 @@ struct PostEditSheet: View {
                         let ytTitle = youtube ? fullYouTubeTitle : nil
                         let ytDescription = youtubeDescription
                         let newMedia = mediaChanged ? entries : nil
+                        let clipEdit = pendingClip
                         JobCenter.shared.add(title.isEmpty ? "Post" : title, postID: target.id, replacesMedia: newMedia != nil) { report in
                             if let newMedia {
-                                try await PostCarouselSave.run(newMedia, post: target, posts: posts, report: report)
+                                try await PostCarouselSave.run(newMedia, post: target, posts: posts, clipEdit: clipEdit, report: report)
                             }
                             report("Saving changes…", nil)
                             try await posts.update(target, title: title, publishAt: when, caption: caption, autoPost: autoPost,
@@ -698,7 +735,9 @@ struct PostEditSheet: View {
                 }
             }
             .navigationDestination(isPresented: $reeditClip) {
-                ClipReeditView(post: current, plan: current.plan)
+                ClipReeditView(post: current, plan: current.plan, pending: pendingClip) { clip, analysis, usingOriginal in
+                    pendingClip = PendingClip(clip: clip, analysis: analysis, usingOriginal: usingOriginal)
+                }
             }
             .onChange(of: current.media.map(\.key)) { _, _ in
                 savedToPhotos = false
@@ -799,17 +838,39 @@ final class PreviewPlayer: ObservableObject {
     @Published var playing = false
     /// Which media the player is showing (the post's file keys).
     var key = ""
+    /// The playhead and length, kept apart so only the scrubber redraws as it plays.
+    let clock = PreviewClock()
+    private var start = 0.0
     private var loopObserver: NSObjectProtocol?
+    private var timeObserver: Any?
 
-    func load(_ url: URL, key: String) {
+    /// Plays a file, or just the part from `start` to `end` (a trimmed clip), on a loop like Instagram.
+    func load(_ url: URL, key: String, start: Double = 0, end: Double? = nil) {
         stop()
         self.key = key
-        let p = AVPlayer(url: url)
-        // Loop, like Instagram.
+        self.start = start
+        let item = AVPlayerItem(url: url)
+        if let end { item.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 600) }
+        let p = AVPlayer(playerItem: item)
+        if start > 0 { p.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
         loopObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
-                                                              object: p.currentItem, queue: .main) { _ in
-            p.seek(to: .zero)
+                                                              object: item, queue: .main) { [weak self] _ in
+            p.seek(to: CMTime(seconds: self?.start ?? 0, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             p.play()
+        }
+        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1.0 / 20, preferredTimescale: 600), queue: .main) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.clock.time = max(0, t.seconds - self.start)
+            }
+        }
+        clock.time = 0
+        clock.length = end.map { $0 - start } ?? 0
+        if end == nil {
+            Task { [weak self] in
+                let d = (try? await item.asset.load(.duration).seconds) ?? 0
+                if let self, self.player === p, d.isFinite { self.clock.length = max(0, d - start) }
+            }
         }
         player = p
     }
@@ -820,13 +881,85 @@ final class PreviewPlayer: ObservableObject {
         playing.toggle()
     }
 
+    /// Moves the playhead (seconds from the start of the part that plays).
+    func seek(to t: Double) {
+        clock.time = t
+        player?.seek(to: CMTime(seconds: start + t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
     func stop() {
         player?.pause()
         playing = false
         if let loopObserver { NotificationCenter.default.removeObserver(loopObserver) }
         loopObserver = nil
+        if let timeObserver, let player { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
         player = nil
         key = ""
+        clock.time = 0
+        clock.length = 0
+    }
+}
+
+/// The preview's playhead and length.
+@MainActor
+final class PreviewClock: ObservableObject {
+    @Published var time: Double = 0
+    @Published var length: Double = 0
+}
+
+/// The clip's length at the top, and a bar along the bottom with the playhead on a yellow dot
+/// showing the time. Drag the dot to move through the clip.
+struct PreviewScrubber: View {
+    @ObservedObject var clock: PreviewClock
+    let seek: (Double) -> Void
+    @State private var dragging: Double?
+
+    var body: some View {
+        let length = max(clock.length, 0.01)
+        let t = min(dragging ?? clock.time, length)
+        VStack {
+            HStack {
+                Spacer()
+                Text(timecode(clock.length, tenths: true))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(.black.opacity(0.5), in: Capsule())
+                    .padding(8)
+            }
+            Spacer()
+            GeometryReader { geo in
+                let w = geo.size.width
+                let x = CGFloat(t / length) * w
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.3)).frame(height: 4)
+                    Capsule().fill(Theme.accent).frame(width: max(0, x), height: 4)
+                    Text(timecode(t, tenths: true))
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(Theme.accent, in: Capsule())
+                        .fixedSize()
+                        .position(x: min(max(x, 22), w - 22), y: geo.size.height / 2)
+                }
+                .frame(height: geo.size.height)
+                .contentShape(Rectangle())
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { g in
+                            let v = Double(min(max(0, g.location.x), w) / max(1, w)) * length
+                            dragging = v
+                            seek(v)
+                        }
+                        .onEnded { _ in dragging = nil }
+                )
+            }
+            .frame(height: 30)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+        }
+        .opacity(clock.length > 0 ? 1 : 0)
     }
 }
 
@@ -1019,6 +1152,10 @@ enum ClipSource {
 struct ClipReeditView: View {
     let post: Post
     let plan: ClipPlan?
+    /// Changes made earlier on this visit to Edit Post, not saved yet.
+    var pending: PendingClip? = nil
+    /// When set, Done hands the edits back to Edit Post (its Save makes and uploads them).
+    var onEdited: ((ClipSuggestion, VideoAnalysis, Bool) -> Void)? = nil
     @EnvironmentObject var posts: PostsStore
     @State private var clip: ClipSuggestion
     @State private var analysis: VideoAnalysis?
@@ -1028,14 +1165,20 @@ struct ClipReeditView: View {
     /// False when the original couldn't be found and you're editing the scheduled video instead.
     @State private var usingOriginal = true
 
-    init(post: Post, plan: ClipPlan?) {
+    init(post: Post, plan: ClipPlan?, pending: PendingClip? = nil,
+         onEdited: ((ClipSuggestion, VideoAnalysis, Bool) -> Void)? = nil) {
         self.post = post
         self.plan = plan
+        self.pending = pending
+        self.onEdited = onEdited
         var c = plan?.suggestion ?? ClipSuggestion(start: 0, end: 1, title: post.title, why: "", onScreenText: "",
                                                    caption: post.caption, hashtags: [])
         if plan == nil { c.framing = Framing(zoom: 1) }
         c.coverSeconds = post.coverMs.map { Double($0) / 1000 }
+        if let pending { c = pending.clip }
         _clip = State(initialValue: c)
+        _analysis = State(initialValue: pending?.analysis)
+        _usingOriginal = State(initialValue: pending?.usingOriginal ?? true)
         _status = State(initialValue: plan != nil ? "Finding the original video…" : "Downloading the video…")
     }
 
@@ -1047,7 +1190,8 @@ struct ClipReeditView: View {
                         Text("Editing the scheduled video. Its on-screen text is already part of the picture.")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.top, 6)
                     }
-                    ClipEditorView(clip: $clip, analysis: analysis, postID: post.id, showsCover: !post.isCarousel) { file, edited in
+                    ClipEditorView(clip: $clip, analysis: analysis, postID: post.id, showsCover: !post.isCarousel,
+                                   onSaveLater: onEdited.map { done -> (ClipSuggestion) -> Void in { edited in done(edited, analysis, usingOriginal) } }) { file, edited in
                         let latest = posts.posts.first { $0.id == post.id } ?? post
                         // A carousel also needs the clip at 4:5 (the tall one goes to YouTube).
                         var carousel: URL?
@@ -1121,119 +1265,152 @@ struct ClipReeditView: View {
     }
 }
 
+/// One item of Edit Post's preview, exactly as it will post: a file on the server shown as is,
+/// or an original here (a carousel item, or the post's clip being re-edited) with its trim,
+/// framing and text.
+struct PreviewSpec: Hashable {
+    enum Source: Hashable { case local(URL), remote(MediaRef) }
+    var source: Source
+    var isVideo: Bool
+    var start: Double = 0
+    var end: Double? = nil
+    /// How the original sits in the frame (nil: the file is already finished, shown as is).
+    var framing: Framing? = nil
+    var sourceWidth: Double = 0
+    var sourceHeight: Double = 0
+    var text = ""
+    var textColor: String? = nil
+    var textTop: Double = Double(ClipRenderer.textTop)
+    var textSeconds: Double = 0
+    /// The vertical Reels shape; otherwise the carousel's 4:5.
+    var tall = false
 
-/// Edit Post's preview of a carousel, item by item at 4:5, following the strip below it (including
-/// changes not saved yet). Swipe left and right; tap a video to play it.
-struct CarouselEntriesPager: View {
-    let entries: [PostEntry]
+    var canvas: CGSize { tall ? Framing.canvas : Framing.carousel }
+    var sourceSize: CGSize { CGSize(width: sourceWidth, height: sourceHeight) }
+    var color: UIColor { (textColor.flatMap(TextColorChoice.init(rawValue:)) ?? TextDefaults.color).uiColor }
+    var key: String { "\(source)|\(start)|\(end ?? -1)|\(framing.map { "\($0)" } ?? "")|\(text)|\(textColor ?? "")|\(textTop)|\(tall)" }
+}
+
+/// Edit Post's preview: the post as it will go out, following your changes before you save.
+/// A carousel swipes item by item. Videos show their length at the top and a bar to drag through them.
+struct PostItemsPreview: View {
+    let specs: [PreviewSpec]
     @Binding var files: [String: URL]
     @Binding var page: Int
     @ObservedObject var holder: PreviewPlayer
     @EnvironmentObject var posts: PostsStore
-    /// Photos drawn through their framing, ready to show.
     @State private var pictures: [String: UIImage] = [:]
 
     var body: some View {
-        TabView(selection: $page) {
-            ForEach(Array(entries.enumerated()), id: \.element.id) { i, e in
-                ZStack {
-                    Color.black
-                    if e.isVideo {
-                        if page == i, let player = holder.player, holder.key == key(e) {
-                            FramedPlayer(player: player, source: e.local?.sourceSize, framing: e.local?.framingValue)
-                                .contentShape(Rectangle())
-                                .onTapGesture { holder.toggle() }
-                                .overlay {
-                                    if !holder.playing {
-                                        Image(systemName: "play.fill")
-                                            .font(.system(size: 30, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                            .frame(width: 72, height: 72)
-                                            .background(.black.opacity(0.45), in: Circle())
-                                            .allowsHitTesting(false)
-                                    }
-                                }
-                        } else {
-                            ProgressView()
-                        }
-                    } else if let image = pictures[pictureKey(e)] {
-                        Image(uiImage: image).resizable().scaledToFit()
-                    } else {
-                        ProgressView()
+        Group {
+            if specs.count > 1 {
+                TabView(selection: $page) {
+                    ForEach(Array(specs.enumerated()), id: \.offset) { i, spec in
+                        pageView(spec, active: page == i).tag(i)
                     }
                 }
-                .tag(i)
+                .tabViewStyle(.page(indexDisplayMode: .always))
+                .aspectRatio(4 / 5, contentMode: .fit)
+            } else if let spec = specs.first {
+                pageView(spec, active: true)
+                    .aspectRatio(spec.tall ? 9 / 16 : 4 / 5, contentMode: .fit)
             }
         }
-        .tabViewStyle(.page(indexDisplayMode: .always))
-        .aspectRatio(4 / 5, contentMode: .fit)
         .frame(maxHeight: 460)
         .frame(maxWidth: .infinity)
         .background(Color.black)
         .onChange(of: page) { _, p in Task { await show(p) } }
-        .task(id: entries.map(pictureKey)) {
-            if page >= entries.count { page = max(0, entries.count - 1) }
+        .task(id: specs.map(\.key)) {
+            if page >= specs.count { page = max(0, specs.count - 1) }
             await show(page)
             await loadPictures()
         }
     }
 
-    private func key(_ e: PostEntry) -> String { "entry:" + e.signature }
-    /// Changes when the item or its framing changes, so the picture is drawn again.
-    private func pictureKey(_ e: PostEntry) -> String { e.signature + (e.local?.framing.map { "\($0)" } ?? "") }
+    @ViewBuilder
+    private func pageView(_ spec: PreviewSpec, active: Bool) -> some View {
+        ZStack {
+            Color.black
+            if spec.isVideo {
+                if active, let player = holder.player, holder.key == spec.key {
+                    Group {
+                        if let framing = spec.framing {
+                            ClockedFramedPreview(player: player, spec: spec, framing: framing, clock: holder.clock,
+                                                 onTap: { holder.toggle() })
+                        } else {
+                            PlayerLayerView(player: player)
+                                .contentShape(Rectangle())
+                                .onTapGesture { holder.toggle() }
+                        }
+                    }
+                    .overlay {
+                        if !holder.playing {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 30, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 72, height: 72)
+                                .background(.black.opacity(0.45), in: Circle())
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay { PreviewScrubber(clock: holder.clock) { holder.seek(to: $0) } }
+                } else {
+                    ProgressView()
+                }
+            } else if let image = pictures[spec.key] {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else {
+                ProgressView()
+            }
+        }
+    }
 
-    /// The file to show for an item: its original here, or a downloaded copy of the posted file.
-    private func file(for e: PostEntry) async -> URL? {
-        if let local = e.local { return local.url }
-        guard let m = e.remote else { return nil }
-        if let f = files[m.key], FileManager.default.fileExists(atPath: f.path) { return f }
-        guard let f = try? await PostFiles.download(m, posts: posts) else { return nil }
-        files[m.key] = f
-        return f
+    /// The file for an item: the original here, or a downloaded copy of the posted file.
+    private func file(for spec: PreviewSpec) async -> URL? {
+        switch spec.source {
+        case .local(let url): return url
+        case .remote(let m):
+            if let f = files[m.key], FileManager.default.fileExists(atPath: f.path) { return f }
+            guard let f = try? await PostFiles.download(m, posts: posts) else { return nil }
+            files[m.key] = f
+            return f
+        }
     }
 
     /// Plays the video on this page (or stops the player on a photo).
     private func show(_ p: Int) async {
-        guard p < entries.count else { return }
-        let e = entries[p]
-        guard e.isVideo else { holder.stop(); return }
-        if holder.key == key(e), holder.player != nil { return }
-        guard let url = await file(for: e), page == p else { return }
-        holder.load(url, key: key(e))
+        guard p < specs.count else { return }
+        let spec = specs[p]
+        guard spec.isVideo else { holder.stop(); return }
+        if holder.key == spec.key, holder.player != nil { return }
+        guard let url = await file(for: spec), page == p || specs.count == 1 else { return }
+        holder.load(url, key: spec.key, start: spec.start, end: spec.end)
     }
 
     private func loadPictures() async {
-        for e in entries where !e.isVideo && pictures[pictureKey(e)] == nil {
-            guard let url = await file(for: e), let image = UIImage(contentsOfFile: url.path) else { continue }
-            if let local = e.local {
-                // An original: drawn through its framing, as it will post.
-                pictures[pictureKey(e)] = ExtraMedia.framed(image, framing: local.framingValue, source: local.sourceSize,
-                                                   canvas: Framing.carousel, width: 900)
+        for spec in specs where !spec.isVideo && pictures[spec.key] == nil {
+            guard let url = await file(for: spec), let image = UIImage(contentsOfFile: url.path) else { continue }
+            if let framing = spec.framing {
+                pictures[spec.key] = ExtraMedia.framed(image, framing: framing, source: image.size, canvas: spec.canvas, width: 900)
             } else {
-                pictures[pictureKey(e)] = image
+                pictures[spec.key] = image
             }
         }
     }
 }
 
-/// A video placed in the 4:5 frame by its framing (or filling it, for a file that's already 4:5).
-struct FramedPlayer: View {
+/// A framed original with its on-screen text, shown while it's on screen in the clip (follows the playhead).
+struct ClockedFramedPreview: View {
     let player: AVPlayer
-    var source: CGSize?
-    var framing: Framing?
+    let spec: PreviewSpec
+    let framing: Framing
+    @ObservedObject var clock: PreviewClock
+    let onTap: () -> Void
 
     var body: some View {
-        GeometryReader { geo in
-            if let source, let framing {
-                let k = geo.size.width / Framing.carousel.width
-                let placed = framing.clamped(for: source, in: Framing.carousel).placedRect(for: source, in: Framing.carousel)
-                PlayerLayerView(player: player)
-                    .frame(width: placed.width * k, height: placed.height * k)
-                    .position(x: placed.midX * k, y: placed.midY * k)
-            } else {
-                PlayerLayerView(player: player)
-            }
-        }
-        .clipped()
+        FramedPreview(player: player, source: spec.sourceSize, framing: .constant(framing),
+                      text: spec.text, textColor: spec.color,
+                      showText: clock.time >= 0.3 && (spec.textSeconds <= 0 || clock.time <= spec.textSeconds),
+                      textTop: nil, canvas: spec.canvas, interactive: false, onTap: onTap)
     }
 }
