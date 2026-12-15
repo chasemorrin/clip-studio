@@ -436,6 +436,8 @@ struct PostEditSheet: View {
     @State private var editingItem: UUID?
     /// The carousel item showing in the preview.
     @State private var page = 0
+    /// Downloaded copies of the post's files, for the carousel preview (by file key).
+    @State private var entryFiles: [String: URL] = [:]
     /// Opening the post's clip in the clip editor.
     @State private var reeditClip = false
     @State private var preparingItem = false
@@ -449,11 +451,12 @@ struct PostEditSheet: View {
 
     /// What the link under the preview says: the clip, or the carousel item that's showing.
     private var editLabel: String? {
-        if current.isCarousel {
-            let i = min(page, current.media.count - 1)
-            return current.media[i].isVideo ? "Edit clip \(i + 1)" : "Edit photo \(i + 1)"
+        if entries.count > 1 {
+            let i = min(page, entries.count - 1)
+            return entries[i].isVideo ? "Edit video \(i + 1)" : "Edit photo \(i + 1)"
         }
-        guard current.media.first?.isVideo == true else { return nil }
+        guard let only = entries.first, only.isVideo else { return nil }
+        if only.local != nil || current.isCarousel { return "Edit video" }
         return current.plan != nil ? "Edit clip: trim, text, framing and cover" : "Edit video: trim, framing and cover"
     }
 
@@ -461,10 +464,10 @@ struct PostEditSheet: View {
     private func openShownItem() {
         preview.player?.pause()
         preview.playing = false
-        if !current.isCarousel { reeditClip = true; return }
-        let i = min(page, current.media.count - 1)
-        guard let entry = entries.first(where: { $0.remote?.key == current.media[i].key && $0.local == nil })
-                ?? entries.first(where: { $0.remote?.key == current.media[i].key }) else { return }
+        guard !entries.isEmpty else { return }
+        let entry = entries[min(page, entries.count - 1)]
+        // The post's own single video, unchanged: the clip editor with its cover.
+        if entries.count == 1, !current.isCarousel, entry.local == nil { reeditClip = true; return }
         open(entry)
     }
 
@@ -538,6 +541,11 @@ struct PostEditSheet: View {
                         .background(Color.black.opacity(0.25))
                         .listRowInsets(EdgeInsets())
                         .transition(.opacity)
+                    } else if entries.count > 1 {
+                        // A carousel (saved, or being made here): swipe through the items as they'll post.
+                        CarouselEntriesPager(entries: entries, files: $entryFiles, page: $page, holder: preview)
+                            .listRowInsets(EdgeInsets())
+                            .transition(.opacity)
                     } else {
                         PostMediaPreview(post: current, files: $previewFiles, holder: preview, page: $page)
                             .listRowInsets(EdgeInsets())
@@ -1078,5 +1086,122 @@ struct ClipReeditView: View {
                 failure = error.localizedDescription
             }
         }
+    }
+}
+
+
+/// Edit Post's preview of a carousel, item by item at 4:5, following the strip below it (including
+/// changes not saved yet). Swipe left and right; tap a video to play it.
+struct CarouselEntriesPager: View {
+    let entries: [PostEntry]
+    @Binding var files: [String: URL]
+    @Binding var page: Int
+    @ObservedObject var holder: PreviewPlayer
+    @EnvironmentObject var posts: PostsStore
+    /// Photos drawn through their framing, ready to show.
+    @State private var pictures: [String: UIImage] = [:]
+
+    var body: some View {
+        TabView(selection: $page) {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { i, e in
+                ZStack {
+                    Color.black
+                    if e.isVideo {
+                        if page == i, let player = holder.player, holder.key == key(e) {
+                            FramedPlayer(player: player, source: e.local?.sourceSize, framing: e.local?.framingValue)
+                                .contentShape(Rectangle())
+                                .onTapGesture { holder.toggle() }
+                                .overlay {
+                                    if !holder.playing {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 30, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 72, height: 72)
+                                            .background(.black.opacity(0.45), in: Circle())
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                        } else {
+                            ProgressView()
+                        }
+                    } else if let image = pictures[pictureKey(e)] {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .tag(i)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .always))
+        .aspectRatio(4 / 5, contentMode: .fit)
+        .frame(maxHeight: 460)
+        .frame(maxWidth: .infinity)
+        .background(Color.black)
+        .onChange(of: page) { _, p in Task { await show(p) } }
+        .task(id: entries.map(pictureKey)) {
+            if page >= entries.count { page = max(0, entries.count - 1) }
+            await show(page)
+            await loadPictures()
+        }
+    }
+
+    private func key(_ e: PostEntry) -> String { "entry:" + e.signature }
+    /// Changes when the item or its framing changes, so the picture is drawn again.
+    private func pictureKey(_ e: PostEntry) -> String { e.signature + (e.local?.framing.map { "\($0)" } ?? "") }
+
+    /// The file to show for an item: its original here, or a downloaded copy of the posted file.
+    private func file(for e: PostEntry) async -> URL? {
+        if let local = e.local { return local.url }
+        guard let m = e.remote else { return nil }
+        if let f = files[m.key], FileManager.default.fileExists(atPath: f.path) { return f }
+        guard let f = try? await PostFiles.download(m, posts: posts) else { return nil }
+        files[m.key] = f
+        return f
+    }
+
+    /// Plays the video on this page (or stops the player on a photo).
+    private func show(_ p: Int) async {
+        guard p < entries.count else { return }
+        let e = entries[p]
+        guard e.isVideo else { holder.stop(); return }
+        if holder.key == key(e), holder.player != nil { return }
+        guard let url = await file(for: e), page == p else { return }
+        holder.load(url, key: key(e))
+    }
+
+    private func loadPictures() async {
+        for e in entries where !e.isVideo && pictures[pictureKey(e)] == nil {
+            guard let url = await file(for: e), let image = UIImage(contentsOfFile: url.path) else { continue }
+            if let local = e.local {
+                // An original: drawn through its framing, as it will post.
+                pictures[pictureKey(e)] = ExtraMedia.framed(image, framing: local.framingValue, source: local.sourceSize,
+                                                   canvas: Framing.carousel, width: 900)
+            } else {
+                pictures[pictureKey(e)] = image
+            }
+        }
+    }
+}
+
+/// A video placed in the 4:5 frame by its framing (or filling it, for a file that's already 4:5).
+struct FramedPlayer: View {
+    let player: AVPlayer
+    var source: CGSize?
+    var framing: Framing?
+
+    var body: some View {
+        GeometryReader { geo in
+            if let source, let framing {
+                let k = geo.size.width / Framing.carousel.width
+                let placed = framing.clamped(for: source, in: Framing.carousel).placedRect(for: source, in: Framing.carousel)
+                PlayerLayerView(player: player)
+                    .frame(width: placed.width * k, height: placed.height * k)
+                    .position(x: placed.midX * k, y: placed.midY * k)
+            } else {
+                PlayerLayerView(player: player)
+            }
+        }
+        .clipped()
     }
 }
