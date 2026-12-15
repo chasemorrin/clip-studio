@@ -409,29 +409,41 @@ try {
     const it = await itemById(r.json.item.id);
     assert.equal(it.youtube.state, "posted", JSON.stringify(it)); assert.equal(it.postState, null);
   });
-  await check("post one platform now while the other keeps its scheduled time", async () => {
+  await check("post one platform now: a copy posts now and goes on the calendar; the original keeps its time", async () => {
     const { key } = await clipOf(5000);
     const later = Math.floor(Date.now() / 1000) + 2 * 86400;
     const r = await api("POST", "/v1/items", { title: "Split", format: "reel", media: [{ key, type: "video" }], publishAt: later, autoPost: true, youtube: true });
     const n = state.ytUploads.length;
-    const pn = await api("POST", `/v1/items/${r.json.item.id}/publish-now`, { instagram: false, youtube: true });
-    assert.equal(pn.json.item.publishAt, later, "the post keeps its date");
+    const pn = await api("POST", `/v1/items/${r.json.item.id}/publish-now`, { instagram: false, youtube: true, date: "2026-12-16" });
+    assert.equal(pn.status, 200, JSON.stringify(pn.json));
+    assert.equal(pn.json.item.publishAt, later, "the original keeps its date");
+    assert.equal(pn.json.item.youtube.state, null, "YouTube moved to the copy");
+    assert.equal(pn.json.item.youtubeSentTo, pn.json.copy.id);
+    assert.equal(pn.json.copy.copyOf, r.json.item.id); assert.equal(pn.json.copy.date, "2026-12-16");
+    assert.equal(pn.json.copy.postState, null, "the copy only goes to YouTube");
     await sleep(1500); await tick();
+    let copy = await itemById(pn.json.copy.id);
+    assert.equal(copy.youtube.state, "posted", JSON.stringify(copy)); assert.equal(state.ytUploads.length, n + 1);
     let it = await itemById(r.json.item.id);
-    assert.equal(it.youtube.state, "posted", JSON.stringify(it)); assert.equal(state.ytUploads.length, n + 1);
     assert.equal(it.postState, "queued", "Instagram still waits for its time"); assert.equal(it.publishAt, later);
+    assert.equal(it.media.length, 1, "the original keeps its file");
+    assert.equal((await api("GET", `/v1/media-url/${key}`)).status, 200);
     // And the other way round: Instagram now, YouTube later.
     const { key: k2 } = await clipOf(5000);
     const r2 = await api("POST", "/v1/items", { title: "Split 2", format: "reel", media: [{ key: k2, type: "video" }], publishAt: later, autoPost: true, youtube: true });
-    await api("POST", `/v1/items/${r2.json.item.id}/publish-now`, { instagram: true, youtube: false });
+    const pn2 = await api("POST", `/v1/items/${r2.json.item.id}/publish-now`, { instagram: true, youtube: false });
     await sleep(1500); await tick(); await tick(); await tick();
+    copy = await itemById(pn2.json.copy.id);
+    assert.equal(copy.postState, "posted", JSON.stringify(copy)); assert.equal(copy.youtube.state, null);
     it = await itemById(r2.json.item.id);
-    assert.equal(it.postState, "posted", JSON.stringify(it)); assert.equal(it.youtube.state, "queued");
-    assert.equal(it.media.length, 1, "file kept for YouTube later");
-    // Changing the time puts both platforms back on the same schedule.
+    assert.equal(it.postState, null); assert.equal(it.instagramSentTo, copy.id); assert.equal(it.youtube.state, "queued");
+    assert.equal(it.media.length, 1, "file kept for YouTube later, though the copy is done");
+    assert.equal((await api("GET", `/v1/media-url/${k2}`)).status, 200);
+    // The original can still be moved; its file isn't deleted while it needs it.
     const moved = await api("PATCH", `/v1/items/${it.id}`, { publishAt: later + 3600 });
     assert.equal(moved.status, 200);
-    assert.match(sql(`SELECT ig_due_at, yt_due_at FROM items WHERE id='${it.id}'`), /"yt_due_at": null/);
+    await api("DELETE", `/v1/media/${k2}`);
+    assert.equal((await api("GET", `/v1/media-url/${k2}`)).status, 200, "a file a post still uses isn't deleted");
   });
   await check("a revoked Google login fails with a reconnect message and can be retried", async () => {
     sql("UPDATE yt_accounts SET access_expires_at = 0, refresh_token = 'revoked'");

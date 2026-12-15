@@ -89,12 +89,20 @@ export async function cleanupIfDone(env: Env, itemId: string): Promise<boolean> 
     .first<{ media: string; post_state: string | null; yt_state: string | null }>();
   if (!row || row.post_state !== "posted" || (row.yt_state != null && row.yt_state !== "posted")) return false;
   const media: { key: string }[] = JSON.parse(row.media || "[]");
+  await env.DB.prepare("UPDATE items SET media = '[]', updated_at = ? WHERE id = ?").bind(nowSec(), itemId).run();
   for (const m of media) {
+    // A "posted now" copy shares its files with the original: keep them while either still needs them.
+    if (await mediaInUse(env, m.key)) continue;
     await env.MEDIA.delete(m.key);
     await env.DB.prepare("DELETE FROM media WHERE key = ?").bind(m.key).run();
   }
-  await env.DB.prepare("UPDATE items SET media = '[]', updated_at = ? WHERE id = ?").bind(nowSec(), itemId).run();
   return true;
+}
+
+/** True when any post still lists this file. */
+export async function mediaInUse(env: Env, key: string): Promise<boolean> {
+  const row = await env.DB.prepare("SELECT 1 FROM items WHERE instr(media, ?) > 0 LIMIT 1").bind(`"${key}"`).first();
+  return !!row;
 }
 
 export class HttpError extends Error {

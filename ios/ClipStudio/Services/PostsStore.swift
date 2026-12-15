@@ -32,6 +32,12 @@ struct Post: Identifiable, Hashable {
     /// A Reel's cover frame, in milliseconds into the video (nil = Instagram picks).
     var coverMs: Int?
     var isCarousel: Bool { media.count > 1 }
+    /// Posted to Instagram / YouTube right away as a separate copy (that post's id), while this one
+    /// stays scheduled for the rest.
+    var instagramSentTo: String?
+    var youtubeSentTo: String?
+    /// This post is such a copy, of the post with this id.
+    var copyOf: String?
     var plan: ClipPlan?
     var youtube = YouTubeStatus()
 
@@ -89,6 +95,9 @@ struct Post: Identifiable, Hashable {
         media = all.filter { $0.type != "youtube" }
         youtubeMedia = all.first { $0.type == "youtube" }
         coverMs = (d["coverMs"] as? NSNumber)?.intValue
+        instagramSentTo = d["instagramSentTo"] as? String
+        youtubeSentTo = d["youtubeSentTo"] as? String
+        copyOf = d["copyOf"] as? String
         plan = ClipPlan(json: d["plan"])
         youtube = YouTubeStatus(d["youtube"] as? [String: Any])
     }

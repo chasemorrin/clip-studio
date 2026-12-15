@@ -335,6 +335,7 @@ struct PostRow: View {
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
+            SentNote(post: post)
             if !post.caption.isEmpty {
                 Text(post.caption).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
             }
@@ -359,6 +360,29 @@ struct PostRow: View {
             }
         }
         .padding(.vertical, 3)
+    }
+}
+
+/// On a post that was sent to one platform right away: when it went (the copy on the calendar at that time).
+struct SentNote: View {
+    let post: Post
+    @EnvironmentObject var posts: PostsStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let id = post.instagramSentTo { line("camera.fill", "Instagram", Theme.accent, copy: id) }
+            if let id = post.youtubeSentTo { line("play.rectangle.fill", "YouTube", .red, copy: id) }
+        }
+    }
+
+    private func line(_ icon: String, _ platform: String, _ tint: Color, copy id: String) -> some View {
+        let copy = posts.posts.first { $0.id == id }
+        let when = copy?.publishAt.map { $0.formatted(whenFormatShort) } ?? ""
+        let state = platform == "Instagram" ? copy.map { $0.state == .posted } : copy.map { $0.youtube.state == .posted }
+        let text = copy == nil ? "Sent separately" : state == true ? "Already posted \(when)" : "Posting now (sent \(when))"
+        return Label { Text("\(platform): \(text)") } icon: { Image(systemName: icon).foregroundStyle(tint) }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
     }
 }
 
@@ -588,6 +612,13 @@ struct PostEditSheet: View {
                 if movedDay {
                     PushBackSection(day: when, excluding: post.id, isOn: $pushBack)
                 }
+                if current.instagramSentTo != nil || current.youtubeSentTo != nil {
+                    Section {
+                        SentNote(post: current)
+                    } footer: {
+                        Text("It has its own post on the calendar at that time. This one stays scheduled for the rest; change its time above.")
+                    }
+                }
                 InstagramPostSection(autoPost: $autoPost, post: current, busy: saving,
                                      postNow: { Task { await postNow(.instagram) } }, caption: $caption)
                 if current.hasVideo || current.youtube.isOn {
@@ -703,6 +734,7 @@ extension PostEditSheet {
                 CalendarLink.shared.show(Date())
             } else {
                 try await posts.postNow(id: post.id, instagram: target == .instagram, youtube: target == .youtube)
+                CalendarLink.shared.show(Date())
             }
             dismiss()
         } catch {

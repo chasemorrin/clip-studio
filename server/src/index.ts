@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { Env, HttpError, b64urlDecode, hmac, hmacVerify, newId, nowSec, signedMediaUrl } from "./util";
+import { Env, HttpError, b64urlDecode, hmac, hmacVerify, mediaInUse, newId, nowSec, signedMediaUrl } from "./util";
 import { createSession, readSession, userForAppleSub, verifyAppleToken } from "./auth";
 import { connectWithToken, finishConnect, startConnect } from "./instagram";
 import { runPublisher } from "./publisher";
@@ -145,6 +145,7 @@ interface ItemRow {
   ig_media_id: string | null; ig_permalink: string | null; post_error: string | null; created_at: number; updated_at: number;
   yt_state: string | null; yt_title: string | null; yt_video_id: string | null; yt_privacy: string | null; yt_error: string | null;
   yt_description: string | null;
+  ig_sent_item: string | null; yt_sent_item: string | null; copy_of: string | null;
 }
 
 const toJson = (r: ItemRow) => ({
@@ -152,6 +153,8 @@ const toJson = (r: ItemRow) => ({
   plan: r.plan ? JSON.parse(r.plan) : null, caption: r.caption, media: JSON.parse(r.media || "[]"), coverMs: r.cover_ms,
   publishAt: r.publish_at, postState: r.post_state, instagramMediaId: r.ig_media_id, permalink: r.ig_permalink,
   postError: r.post_error, createdAt: r.created_at, updatedAt: r.updated_at,
+  // Posted now as a separate copy (its id), while this post stays scheduled for the rest.
+  instagramSentTo: r.ig_sent_item ?? null, youtubeSentTo: r.yt_sent_item ?? null, copyOf: r.copy_of ?? null,
   youtube: {
     state: r.yt_state, title: r.yt_title, description: r.yt_description, videoId: r.yt_video_id, privacy: r.yt_privacy, error: r.yt_error,
     url: r.yt_video_id ? `https://youtube.com/shorts/${r.yt_video_id}` : null,
@@ -299,7 +302,8 @@ app.delete("/v1/media/:key{.+}", async (c) => {
   const uid = c.get("uid");
   const key = c.req.param("key");
   const own = await c.env.DB.prepare("SELECT 1 FROM media WHERE key = ? AND user_id = ?").bind(key, uid).first();
-  if (own) {
+  // Kept while another post (a "posted now" copy) still uses it.
+  if (own && !(await mediaInUse(c.env, key))) {
     await c.env.MEDIA.delete(key);
     await c.env.DB.prepare("DELETE FROM media WHERE key = ?").bind(key).run();
   }
@@ -601,6 +605,32 @@ app.post("/v1/items/:id/publish-now", async (c) => {
   // platform now. Otherwise the whole post moves to now, as before.
   const later = (cur.publish_at ?? 0) > now;
   const otherWaits = later && ((!wantIg && cur.post_state === "queued") || (!wantYt && cur.yt_state === "queued"));
+  if (otherWaits) {
+    // One platform now, the other later: a copy posts now and goes on the calendar at this moment;
+    // this post stays scheduled for the other platform and remembers the copy.
+    const copyId = newId();
+    await c.env.DB.prepare(
+      `INSERT INTO items (id, user_id, title, pillar, format, date, status, notes, plan, caption, media, cover_ms, publish_at,
+         post_state, yt_state, yt_title, yt_description, copy_of, created_at, updated_at)
+       SELECT ?, user_id, title, pillar, format, ?, status, notes, plan, caption, media, cover_ms, ?,
+         ?, ?, yt_title, yt_description, id, ?, ?
+       FROM items WHERE id = ? AND user_id = ?`
+    ).bind(copyId, today, now, wantIg ? "queued" : null, wantYt ? "queued" : null, now, now, cur.id, uid).run();
+    await c.env.DB.prepare(
+      `UPDATE items SET
+         post_state = CASE WHEN ? THEN NULL ELSE post_state END, post_error = CASE WHEN ? THEN NULL ELSE post_error END,
+         ig_sent_item = CASE WHEN ? THEN ? ELSE ig_sent_item END,
+         yt_state = CASE WHEN ? THEN NULL ELSE yt_state END, yt_error = CASE WHEN ? THEN NULL ELSE yt_error END,
+         yt_sent_item = CASE WHEN ? THEN ? ELSE yt_sent_item END,
+         updated_at = ? WHERE id = ?`
+    ).bind(wantIg ? 1 : 0, wantIg ? 1 : 0, wantIg ? 1 : 0, copyId, wantYt ? 1 : 0, wantYt ? 1 : 0, wantYt ? 1 : 0, copyId, now, cur.id).run();
+    c.executionCtx.waitUntil((async () => {
+      await runPublisher(c.env);
+      await new Promise((r) => setTimeout(r, 20_000));
+      await runPublisher(c.env);
+    })().catch((e) => console.log("publish-now copy", String(e))));
+    return c.json({ item: toJson((await getItem(c.env, uid, cur.id))!), copy: toJson((await getItem(c.env, uid, copyId))!) });
+  }
   if (!otherWaits) {
     await c.env.DB.prepare("UPDATE items SET publish_at=?, date=?, ig_due_at=NULL, yt_due_at=NULL, updated_at=? WHERE id=?")
       .bind(now, today, now, cur.id).run();
