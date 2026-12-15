@@ -446,6 +446,7 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
                 }
                 .padding(.vertical, 4)
             }
+            .scrollDisabled(dragging != nil)
             if let id = selected, let i = items.firstIndex(where: { $0.id == id }) {
                 actions(for: items[i], index: i)
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -485,7 +486,9 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
         }
         .gesture(
             LongPressGesture(minimumDuration: 0.3)
-                .sequenced(before: DragGesture(minimumDistance: 0))
+                // Measured on the whole screen: the tile moves under your finger as the others make
+                // room, and measuring on the tile itself made it jump around.
+                .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
                 .onChanged { value in
                     guard case .second(true, let drag) = value else { return }
                     if dragging != item.id {

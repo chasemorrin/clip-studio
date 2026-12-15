@@ -1334,10 +1334,12 @@ struct PostItemsPreview: View {
         .overlay(alignment: .bottom) {
             VStack(spacing: 6) {
                 if specs.count > 1 { pageDots }
-                if playingSpec != nil {
-                    PreviewScrubBar(clock: holder.clock) { holder.seek(to: $0) }
-                }
+                // Always there (just hidden on a photo or while loading), so the dots stay put.
+                PreviewScrubBar(clock: holder.clock) { holder.seek(to: $0) }
+                    .opacity(playingSpec != nil ? 1 : 0)
+                    .allowsHitTesting(playingSpec != nil)
             }
+            .transaction { $0.animation = nil }
         }
         .frame(maxHeight: 460)
         .frame(maxWidth: .infinity)
