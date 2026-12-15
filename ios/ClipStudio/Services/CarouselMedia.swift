@@ -748,7 +748,7 @@ struct ExtraItemEditor: View {
                 CarouselVideoEditor(item: $item, number: number, tall: alone)
             } else if ready {
                 CarouselItemEditor(
-                    title: "Photo \(number)",
+                    title: alone ? "Photo" : "Photo \(number)",
                     videoURL: item.isVideo ? item.url : nil,
                     image: image,
                     sourceSize: item.sourceSize,
@@ -795,7 +795,8 @@ struct CarouselVideoEditor: View {
     var body: some View {
         ZStack {
             if let analysis {
-                ClipEditorView(clip: $clip, analysis: analysis, showsCover: false, carouselItem: true, tallItem: tall)
+                ClipEditorView(clip: $clip, analysis: analysis, showsCover: false, carouselItem: true, tallItem: tall,
+                               title: tall ? "Video" : "Video \(number)")
             } else if let failure {
                 ContentUnavailableView {
                     Label("Can't open this video", systemImage: "exclamationmark.triangle")
@@ -808,7 +809,7 @@ struct CarouselVideoEditor: View {
                 .padding()
             }
         }
-        .navigationTitle(tall ? "Video" : "Clip \(number)")
+        .navigationTitle(tall ? "Video" : "Video \(number)")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -846,7 +847,7 @@ struct CarouselVideoEditor: View {
                 c.textSeconds = item.textSeconds
                 c.textColor = item.textColor
                 c.textTop = tall ? item.tallTextTopValue : item.textTopValue
-                c.title = tall ? "Video" : "Clip \(number)"
+                c.title = tall ? "Video" : "Video \(number)"
                 c.fromClaude = false
                 clip = c
                 if item.duration == nil { item.duration = a.duration }
@@ -865,7 +866,7 @@ struct ClipCarouselFramer: View {
 
     var body: some View {
         CarouselItemEditor(
-            title: "Item 1 · the clip",
+            title: "Video 1",
             videoURL: analysis.url, image: nil, sourceSize: analysis.sourceSize, duration: analysis.duration,
             framing: Binding(get: { clip.carouselFramingValue(source: analysis.sourceSize) }, set: { clip.carouselFraming = $0 }),
             start: .constant(clip.start), end: .constant(clip.end),

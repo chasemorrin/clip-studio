@@ -87,6 +87,8 @@ struct ClipEditorView: View {
     var carouselItem = false
     /// A carousel item that's now on its own: edited in the vertical frame instead of 4:5.
     var tallItem = false
+    /// The title at the top (e.g. "Video 2"); otherwise the clip's own title.
+    var title: String? = nil
     /// Re-editing from Edit Post: Done hands the edited clip back, and Edit Post's Save makes it.
     var onSaveLater: ((ClipSuggestion) -> Void)? = nil
     var onSaveToPost: ((URL, ClipSuggestion) async throws -> Void)? = nil
@@ -247,7 +249,7 @@ struct ClipEditorView: View {
             .padding()
         }
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(clip.title)
+        .navigationTitle(title ?? clip.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let onSaveLater {

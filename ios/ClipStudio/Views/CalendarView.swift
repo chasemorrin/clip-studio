@@ -743,7 +743,9 @@ struct PostEditSheet: View {
                 }
             }
             .navigationDestination(isPresented: $reeditClip) {
-                ClipReeditView(post: current, plan: current.plan, pending: pendingClip, inCarousel: entries.count > 1) { clip, analysis, usingOriginal in
+                ClipReeditView(post: current, plan: current.plan, pending: pendingClip, inCarousel: entries.count > 1,
+                               editorTitle: entries.count > 1
+                                   ? "Video \((entries.firstIndex(where: \.wasFirst) ?? 0) + 1)" : "Video") { clip, analysis, usingOriginal in
                     pendingClip = PendingClip(clip: clip, analysis: analysis, usingOriginal: usingOriginal)
                 }
             }
@@ -1171,6 +1173,8 @@ struct ClipReeditView: View {
     /// The clip is item 1 of a carousel: edit it at 4:5 (its own carousel framing and text spot),
     /// like every carousel item. Its full-height framing (YouTube's copy) is left as it is.
     var inCarousel = false
+    /// The title at the top: "Video 2" in a carousel, "Video" on its own.
+    var editorTitle: String? = nil
     @EnvironmentObject var posts: PostsStore
     @State private var clip: ClipSuggestion
     @State private var analysis: VideoAnalysis?
@@ -1180,8 +1184,9 @@ struct ClipReeditView: View {
     /// False when the original couldn't be found and you're editing the scheduled video instead.
     @State private var usingOriginal = true
 
-    init(post: Post, plan: ClipPlan?, pending: PendingClip? = nil, inCarousel: Bool = false,
+    init(post: Post, plan: ClipPlan?, pending: PendingClip? = nil, inCarousel: Bool = false, editorTitle: String? = nil,
          onEdited: ((ClipSuggestion, VideoAnalysis, Bool) -> Void)? = nil) {
+        self.editorTitle = editorTitle
         self.post = post
         self.plan = plan
         self.pending = pending
@@ -1231,6 +1236,7 @@ struct ClipReeditView: View {
                     }
                     ClipEditorView(clip: inCarousel ? carouselClip(analysis) : $clip, analysis: analysis, postID: post.id,
                                    showsCover: !post.isCarousel && !inCarousel, carouselItem: inCarousel,
+                                   title: editorTitle,
                                    onSaveLater: onEdited.map { done -> (ClipSuggestion) -> Void in
                                        { edited in done(inCarousel ? fromCarousel(edited) : edited, analysis, usingOriginal) }
                                    }) { file, edited in
@@ -1261,7 +1267,7 @@ struct ClipReeditView: View {
                 .padding()
             }
         }
-        .navigationTitle(inCarousel ? "Clip 1" : post.title.isEmpty ? "Edit video" : post.title)
+        .navigationTitle(editorTitle ?? (post.title.isEmpty ? "Edit video" : post.title))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard analysis == nil, failure == nil else { return }
