@@ -262,7 +262,7 @@ struct ManualPostView: View {
                 Text(formatLabel).font(.subheadline.weight(.semibold))
             }
         } footer: {
-            Text("Posts at 4:5, the tallest Instagram allows for a carousel. Tap an item to frame it (and trim videos or add text), drag one onto another to reorder.")
+            Text("Posts at 4:5, the tallest Instagram allows for a carousel. Tap an item for its options; touch and hold one, then drag it, to reorder.")
         }
     }
 

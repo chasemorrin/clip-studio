@@ -407,8 +407,9 @@ struct YouTubeTitlePreview: View {
 
 // MARK: - The carousel strip
 
-/// A row of carousel tiles: tap one to edit it, drag one onto another to change the order,
-/// or touch and hold for more. The first tile can be fixed (a clip that always comes first).
+/// A row of carousel tiles. Tap one to pick it: it's outlined, and the actions for just that item
+/// (Edit, Move earlier, Move later, Remove) show under the row. Touch and hold one, then drag it
+/// left or right to change the order. The first tile can be fixed (a clip that always comes first).
 struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID {
     @Binding var items: [Item]
     /// Item numbers start here (2 when a fixed clip comes first).
@@ -420,61 +421,126 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
     let isVideo: (Item) -> Bool
     let onTap: (Item) -> Void
     let onRemove: (Item) -> Void
+    /// Called with an item's position when it's picked (Edit Post shows it in the preview).
+    var onSelect: ((Int) -> Void)? = nil
 
-    @State private var target: UUID?
+    @State private var selected: UUID?
+    /// The tile being dragged, where it started, where it is now, and how far the finger has moved.
+    @State private var dragging: UUID?
+    @State private var dragFrom = 0
+    @State private var dragAt = 0
+    @State private var dragX: CGFloat = 0
+
+    /// One tile's width plus the gap after it.
+    private let step: CGFloat = 80
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                if let fixedFirst { fixedFirst }
-                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                    let number = i + firstNumber
-                    Button { onTap(item) } label: {
-                        CarouselTileFrame(label: "\(number)", isVideo: isVideo(item), highlighted: target == item.id) { tile(item) }
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if let fixedFirst { fixedFirst }
+                    ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                        tileView(item, index: i)
                     }
-                    .buttonStyle(.plain)
-                    .overlay(alignment: .topTrailing) {
-                        Button { onRemove(item) } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, .black.opacity(0.6))
-                                .font(.title3)
+                    if let trailing { trailing }
+                }
+                .padding(.vertical, 4)
+            }
+            if let id = selected, let i = items.firstIndex(where: { $0.id == id }) {
+                actions(for: items[i], index: i)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: selected)
+        .onChange(of: items.map(\.id)) { _, ids in
+            if let s = selected, !ids.contains(s) { selected = nil }
+        }
+    }
+
+    private func tileView(_ item: Item, index i: Int) -> some View {
+        let number = i + firstNumber
+        let isDragging = dragging == item.id
+        return CarouselTileFrame(label: "\(number)", isVideo: isVideo(item), highlighted: selected == item.id || isDragging) {
+            tile(item)
+        }
+        .overlay(alignment: .topTrailing) {
+            Button { onRemove(item) } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, .black.opacity(0.6))
+                    .font(.title3)
+            }
+            .buttonStyle(.plain)
+            .padding(2)
+            .accessibilityLabel("Remove item \(number)")
+        }
+        .scaleEffect(isDragging ? 1.1 : 1)
+        .shadow(color: .black.opacity(isDragging ? 0.5 : 0), radius: 6)
+        .offset(x: isDragging ? dragX - CGFloat(dragAt - dragFrom) * step : 0)
+        .zIndex(isDragging ? 1 : 0)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            selected = selected == item.id ? nil : item.id
+            if selected != nil { onSelect?(i) }
+        }
+        .gesture(
+            LongPressGesture(minimumDuration: 0.3)
+                .sequenced(before: DragGesture(minimumDistance: 0))
+                .onChanged { value in
+                    guard case .second(true, let drag) = value else { return }
+                    if dragging != item.id {
+                        dragging = item.id
+                        dragFrom = items.firstIndex(where: { $0.id == item.id }) ?? i
+                        dragAt = dragFrom
+                        selected = nil
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                    let dx = drag?.translation.width ?? 0
+                    dragX = dx
+                    let target = min(max(0, dragFrom + Int((dx / step).rounded())), items.count - 1)
+                    if target != dragAt, let now = items.firstIndex(where: { $0.id == item.id }) {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            items.move(fromOffsets: IndexSet(integer: now), toOffset: target > now ? target + 1 : target)
                         }
-                        .padding(2)
-                        .accessibilityLabel("Remove item \(number)")
-                    }
-                    .draggable(item.id.uuidString) {
-                        CarouselTileFrame(label: "\(number)", isVideo: isVideo(item)) { tile(item) }
-                    }
-                    .dropDestination(for: String.self) { ids, _ in
-                        defer { target = nil }
-                        guard let s = ids.first, let from = items.firstIndex(where: { $0.id.uuidString == s }),
-                              let to = items.firstIndex(where: { $0.id == item.id }), from != to else { return false }
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            items.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
-                        }
+                        dragAt = target
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        return true
-                    } isTargeted: { on in
-                        if on { target = item.id } else if target == item.id { target = nil }
-                    }
-                    .contextMenu {
-                        Button { onTap(item) } label: { Label("Edit", systemImage: "slider.horizontal.3") }
-                        if i > 0 {
-                            Button { withAnimation { items.swapAt(i, i - 1) } } label: { Label("Move earlier", systemImage: "arrow.left") }
-                        }
-                        if i < items.count - 1 {
-                            Button { withAnimation { items.swapAt(i, i + 1) } } label: { Label("Move later", systemImage: "arrow.right") }
-                        }
-                        Button(role: .destructive) { onRemove(item) } label: {
-                            MenuLabel(title: "Remove", icon: "trash", color: .systemRed)
-                        }
                     }
                 }
-                if let trailing { trailing }
+                .onEnded { _ in
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        dragging = nil
+                        dragX = 0
+                    }
+                }
+        )
+        .accessibilityAction(named: "Edit") { onTap(item) }
+    }
+
+    /// Edit, move and remove for the picked item; moves are only offered where there's room.
+    private func actions(for item: Item, index i: Int) -> some View {
+        HStack(spacing: 8) {
+            Button { onTap(item) } label: { Label("Edit", systemImage: "slider.horizontal.3") }
+            if i > 0 {
+                Button { withAnimation { items.swapAt(i, i - 1) }; onSelect?(i - 1) } label: {
+                    Label("Earlier", systemImage: "arrow.left")
+                }
             }
-            .padding(.vertical, 2)
+            if i < items.count - 1 {
+                Button { withAnimation { items.swapAt(i, i + 1) }; onSelect?(i + 1) } label: {
+                    Label("Later", systemImage: "arrow.right")
+                }
+            }
+            Spacer(minLength: 0)
+            Button(role: .destructive) { selected = nil; onRemove(item) } label: {
+                Label("Remove", systemImage: "trash").labelStyle(.iconOnly)
+            }
+            .tint(.red)
+            .accessibilityLabel("Remove item \(i + firstNumber)")
         }
+        .labelStyle(.titleAndIcon)
+        .font(.footnote)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
     }
 }
 
@@ -590,7 +656,7 @@ struct CarouselEditor: View {
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             Text(items.isEmpty
                  ? "Add photos or videos after the clip to post a carousel on Instagram."
-                 : "Posts on Instagram as a carousel of \(items.count + 1) at 4:5. Tap an item to frame it (and trim videos), drag to reorder. YouTube gets the clip at full height.")
+                 : "Posts on Instagram as a carousel of \(items.count + 1) at 4:5. Tap an item for its options; touch and hold one, then drag it, to reorder. YouTube gets the clip at full height.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onChange(of: picks) { _, new in
@@ -959,6 +1025,8 @@ struct PostCarouselSection: View {
     /// Opens an item in its editor (Edit Post shows it: a sheet opened from inside a form row
     /// closed Edit Post along with it).
     let onOpen: (PostEntry) -> Void
+    /// An item was picked in the strip (Edit Post shows it in the preview).
+    var onSelect: ((Int) -> Void)? = nil
     @EnvironmentObject var posts: PostsStore
 
     @State private var thumbs: [UUID: UIImage] = [:]
@@ -977,7 +1045,8 @@ struct PostCarouselSection: View {
                                   onRemove: { e in
                                       if let local = e.local, !CarouselOriginals.keeps(local) { local.delete() }
                                       entries.removeAll { $0.id == e.id }
-                                  })
+                                  },
+                                  onSelect: onSelect)
                     .disabled(disabled || loading != nil)
                     if let loading {
                         HStack(spacing: 8) {
@@ -989,7 +1058,7 @@ struct PostCarouselSection: View {
                 } header: {
                     Text("Carousel · \(entries.count) items")
                 } footer: {
-                    Text("Posts at 4:5. Tap an item to frame it, drag one onto another to reorder. YouTube gets the first video at full height.")
+                    Text("Posts at 4:5. Tap an item for its options; touch and hold one, then drag it, to reorder. YouTube gets the first video at full height.")
                 }
             } else {
                 // One item: just a way to start a carousel.

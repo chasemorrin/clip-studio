@@ -627,7 +627,7 @@ struct PostEditSheet: View {
                 }
                 if current.isEditable && !current.media.isEmpty && !entries.isEmpty && current.state != .posted {
                     PostCarouselSection(entries: $entries, post: current, disabled: jobs.isReplacingMedia(current.id) || preparingItem,
-                                        onOpen: { open($0) })
+                                        onOpen: { open($0) }, onSelect: { i in withAnimation { page = i } })
                 }
                 if !current.isEditable && !current.isFullyPosted {
                     Section {
