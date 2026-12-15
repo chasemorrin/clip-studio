@@ -365,6 +365,8 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
     /// Item numbers start here (2 when a fixed clip comes first).
     var firstNumber = 1
     var fixedFirst: AnyView? = nil
+    /// After the last tile (the + for adding more).
+    var trailing: AnyView? = nil
     let tile: (Item) -> Tile
     let isVideo: (Item) -> Bool
     let onTap: (Item) -> Void
@@ -420,9 +422,36 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
                         }
                     }
                 }
+                if let trailing { trailing }
             }
             .padding(.vertical, 2)
         }
+    }
+}
+
+/// A yellow + at the end of a carousel strip: pick photos or videos to add.
+struct CarouselAddTile: View {
+    @Binding var picks: [PhotosPickerItem]
+    let room: Int
+    var busy = false
+
+    var body: some View {
+        PhotosPicker(selection: $picks, maxSelectionCount: max(1, room),
+                     matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Theme.accent.opacity(0.6), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                if busy {
+                    ProgressView()
+                } else {
+                    Image(systemName: "plus").font(.title2.weight(.semibold)).foregroundStyle(Theme.accent)
+                }
+            }
+            .frame(width: 72, height: 90)
+        }
+        .disabled(room <= 0 || busy)
+        .opacity(room <= 0 ? 0.35 : 1)
+        .accessibilityLabel("Add photos or videos")
     }
 }
 
@@ -492,16 +521,19 @@ struct CarouselEditor: View {
                 Image(systemName: "square.stack.fill").foregroundStyle(Theme.accent)
                 Text("Carousel").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
-                PhotosPicker(selection: $picks, maxSelectionCount: max(1, maxExtras - items.count),
-                             matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
-                    Label(items.isEmpty ? "Add photos or videos" : "Add more", systemImage: "plus")
+                if items.isEmpty {
+                    PhotosPicker(selection: $picks, maxSelectionCount: maxExtras,
+                                 matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
+                        Label("Add photos or videos", systemImage: "plus")
+                    }
+                    .font(.footnote)
+                    .disabled(loading)
                 }
-                .font(.footnote)
-                .disabled(items.count >= maxExtras || loading)
             }
-            if loading { ProgressView().frame(maxWidth: .infinity) }
+            if loading && items.isEmpty { ProgressView().frame(maxWidth: .infinity) }
             if !items.isEmpty {
                 CarouselStrip(items: $items, firstNumber: 2, fixedFirst: AnyView(clipTile),
+                              trailing: AnyView(CarouselAddTile(picks: $picks, room: maxExtras - items.count, busy: loading)),
                               tile: { ExtraThumb(item: $0) }, isVideo: \.isVideo,
                               onTap: { editing = $0.id },
                               onRemove: { item in item.delete(); items.removeAll { $0.id == item.id } })
@@ -796,43 +828,57 @@ struct PostCarouselSection: View {
     @Binding var entries: [PostEntry]
     let post: Post
     var disabled = false
+    /// The item being edited. The editor sheet is shown by Edit Post itself: a sheet opened from
+    /// inside a form row closed Edit Post along with it.
+    @Binding var editing: UUID?
     @EnvironmentObject var posts: PostsStore
 
     @State private var thumbs: [UUID: UIImage] = [:]
     @State private var picks: [PhotosPickerItem] = []
     @State private var loading: String?
     @State private var error: String?
-    @State private var editing: UUID?
 
     var body: some View {
-        Section {
-            CarouselStrip(items: $entries, tile: { entry in thumb(entry) }, isVideo: { $0.isVideo },
-                          onTap: { open($0) },
-                          onRemove: { e in
-                              e.local?.delete()
-                              entries.removeAll { $0.id == e.id }
-                          })
-            .disabled(disabled || loading != nil)
-            HStack {
-                if let loading {
-                    ProgressView().controlSize(.small)
-                    Text(loading).font(.footnote).foregroundStyle(.secondary)
+        Group {
+            if entries.count > 1 {
+                Section {
+                    CarouselStrip(items: $entries,
+                                  trailing: AnyView(CarouselAddTile(picks: $picks, room: 10 - entries.count, busy: loading != nil)),
+                                  tile: { entry in thumb(entry) }, isVideo: { $0.isVideo },
+                                  onTap: { open($0) },
+                                  onRemove: { e in
+                                      e.local?.delete()
+                                      entries.removeAll { $0.id == e.id }
+                                  })
+                    .disabled(disabled || loading != nil)
+                    if let loading {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(loading).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let error { Text(error).font(.caption).foregroundStyle(.red) }
+                } header: {
+                    Text("Carousel · \(entries.count) items")
+                } footer: {
+                    Text("Posts at 4:5. Tap an item to frame it, drag one onto another to reorder. YouTube gets the first video at full height.")
                 }
-                Spacer()
-                PhotosPicker(selection: $picks, maxSelectionCount: max(1, 10 - entries.count),
-                             matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
-                    Label(entries.count > 1 ? "Add more" : "Add to make a carousel", systemImage: "plus")
+            } else {
+                // One item: just a way to start a carousel.
+                Section {
+                    HStack(spacing: 8) {
+                        PhotosPicker(selection: $picks, maxSelectionCount: 9,
+                                     matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
+                            Label("Add to make a carousel", systemImage: "plus")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .disabled(disabled || loading != nil)
+                        if loading != nil { ProgressView().controlSize(.small) }
+                    }
+                    if let error { Text(error).font(.caption).foregroundStyle(.red) }
                 }
-                .font(.footnote)
-                .disabled(disabled || entries.count >= 10 || loading != nil)
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
-        } header: {
-            Text(entries.count > 1 ? "Carousel · \(entries.count) items" : "Photos and videos")
-        } footer: {
-            Text(entries.count > 1
-                 ? "Posts at 4:5. Tap an item to frame it (and trim videos), drag one onto another to reorder. Anything that isn't 4:5 yet is made 4:5 when you save. YouTube gets the first video at full height."
-                 : "Add photos or videos to turn this into a carousel.")
         }
         .onChange(of: picks) { _, new in
             guard !new.isEmpty else { return }
@@ -848,12 +894,7 @@ struct PostCarouselSection: View {
                 }
             }
         }
-        .task(id: post.media.map(\.key)) { await loadThumbs() }
-        .sheet(item: Binding(get: { editing.map(EditingID.init) }, set: { editing = $0?.id })) { e in
-            if let i = entries.firstIndex(where: { $0.id == e.id }), entries[i].local != nil {
-                ExtraItemEditor(item: Binding(get: { entries[i].local! }, set: { entries[i].local = $0 }), number: i + 1)
-            }
-        }
+        .task(id: entries.map(\.id)) { await loadThumbs() }
     }
 
     @ViewBuilder
@@ -1013,16 +1054,31 @@ enum PostCarouselSave {
 
 // MARK: - Cover frame
 
+/// Where a Reel's cover is taken from when you haven't picked one: one second in, once the
+/// on-screen text has faded in.
+enum CoverDefaults {
+    static let seconds = 1.0
+    static func ms(_ seconds: Double?, length: Double) -> Int {
+        Int((min(seconds ?? Self.seconds, max(0, length - 0.1)) * 1000).rounded())
+    }
+}
+
 /// Pick the frame Instagram shows as a Reel's cover (on your profile grid and in Reels).
-struct CoverPicker: View {
+/// Shows the frame as it will look: framed, with the on-screen text.
+struct CoverPickerRow: View {
     /// Where to get the video: a file here, or a link to the scheduled one.
     let load: () async throws -> URL
     /// The part of the video that's posted (a clip's trim), in seconds.
     var start: Double = 0
     var end: Double? = nil
-    /// How the video sits in the vertical frame, to show the cover as it will look.
+    /// How the video sits in the vertical frame.
     var framing: Framing? = nil
-    /// Seconds into the posted video (nil = Instagram picks).
+    /// The on-screen text, drawn on the cover like the video has it.
+    var text: String = ""
+    var textColor: UIColor = .white
+    var textTop: Double = Double(ClipRenderer.textTop)
+    var textSeconds: Double = 0
+    /// Seconds into the posted video (nil = the default, one second in).
     @Binding var seconds: Double?
 
     @State private var url: URL?
@@ -1032,36 +1088,33 @@ struct CoverPicker: View {
     @State private var failed = false
 
     private var length: Double { max(0.1, (end ?? duration) - start) }
+    private var at: Double { min(seconds ?? CoverDefaults.seconds, length) }
 
     var body: some View {
-        Section {
-            HStack(alignment: .top, spacing: 14) {
-                ZStack {
-                    Color.black
-                    if let image {
-                        Image(uiImage: image).resizable().scaledToFill()
-                    } else if !failed {
-                        ProgressView()
-                    }
-                }
-                .frame(width: 72, height: 128)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(seconds == nil ? "Instagram picks" : "At \(timecode(seconds ?? 0, tenths: true))")
-                        .font(.subheadline.weight(.semibold))
-                    Slider(value: Binding(get: { min(seconds ?? 0, length) }, set: { seconds = $0 }), in: 0...length)
-                        .disabled(url == nil)
-                    Button("Let Instagram choose") { seconds = nil }
-                        .font(.footnote)
-                        .disabled(seconds == nil)
+        HStack(alignment: .top, spacing: 14) {
+            ZStack {
+                Color.black
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else if !failed {
+                    ProgressView()
                 }
             }
-            .padding(.vertical, 4)
-        } header: {
-            Text("Cover")
-        } footer: {
-            Text("The frame Instagram shows on your profile grid and in Reels. YouTube picks its own cover for Shorts; you can change it in the YouTube app.")
+            .frame(width: 72, height: 128)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Cover at \(timecode(at, tenths: true))")
+                    .font(.subheadline.weight(.semibold))
+                Slider(value: Binding(get: { at }, set: { seconds = $0 }), in: 0...length)
+                    .disabled(url == nil)
+                Text("The frame Instagram shows on your profile grid and in Reels.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if seconds != nil {
+                    Button("Back to 1 second in") { seconds = nil }.font(.caption)
+                }
+            }
         }
+        .padding(.vertical, 4)
         .task {
             guard url == nil else { return }
             do {
@@ -1078,7 +1131,7 @@ struct CoverPicker: View {
                 failed = true
             }
         }
-        .task(id: "\(url?.absoluteString ?? "")|\(Int(((seconds ?? 0) * 10).rounded()))") {
+        .task(id: "\(url?.absoluteString ?? "")|\(Int((at * 10).rounded()))|\(text)|\(framing.map { "\($0)" } ?? "")") {
             guard let url else { return }
             try? await Task.sleep(for: .milliseconds(120))  // wait for the slider to settle
             guard !Task.isCancelled else { return }
@@ -1087,14 +1140,44 @@ struct CoverPicker: View {
             gen.maximumSize = CGSize(width: 640, height: 640)
             gen.requestedTimeToleranceBefore = .zero
             gen.requestedTimeToleranceAfter = .zero
-            let at = start + (seconds ?? 0)
-            guard let cg = try? await gen.image(at: CMTime(seconds: at, preferredTimescale: 600)).image else { return }
+            guard let cg = try? await gen.image(at: CMTime(seconds: start + at, preferredTimescale: 600)).image else { return }
             let picture = UIImage(cgImage: cg)
-            if let framing, source.width > 0 {
-                image = ExtraMedia.framed(picture, framing: framing, source: source, canvas: Framing.canvas, width: 180)
-            } else {
-                image = picture
-            }
+            let showsText = !text.trimmingCharacters(in: .whitespaces).isEmpty && at >= 0.3 && (textSeconds <= 0 || at <= textSeconds)
+            image = Self.cover(picture, framing: framing, source: source, text: showsText ? text : "", color: textColor, top: textTop)
         }
+    }
+
+    /// The frame in the vertical shape, framed, with the text and its band on top.
+    static func cover(_ picture: UIImage, framing: Framing?, source: CGSize, text: String, color: UIColor, top: Double) -> UIImage {
+        let canvas = Framing.canvas
+        let base: UIImage = framing.flatMap { f in source.width > 0 ? ExtraMedia.framed(picture, framing: f, source: source, canvas: canvas, width: 270) : nil }
+            ?? picture
+        guard let textImage = ClipRenderer.textImage(text, color: color), framing != nil else { return base }
+        let k = base.size.width / canvas.width
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: base.size, format: format).image { ctx in
+            base.draw(at: .zero)
+            let h = ClipRenderer.bandHeight(for: textImage.size.height)
+            let midY = (CGFloat(top) - ClipRenderer.textPad + textImage.size.height / 2) * k
+            let band = ClipRenderer.bandColor(for: color)
+            let colors = ClipRenderer.bandStops.map { band.withAlphaComponent($0.alpha).cgColor } as CFArray
+            let locations = ClipRenderer.bandStops.map { $0.location }
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locations) {
+                ctx.cgContext.drawLinearGradient(g, start: CGPoint(x: 0, y: midY - h * k / 2), end: CGPoint(x: 0, y: midY + h * k / 2), options: [])
+            }
+            let w = textImage.size.width * k, th = textImage.size.height * k
+            textImage.draw(in: CGRect(x: (base.size.width - w) / 2, y: midY - th / 2, width: w, height: th))
+        }
+    }
+}
+
+/// The cover picker as its own form section (posts made from a finished video).
+struct CoverPicker: View {
+    let load: () async throws -> URL
+    @Binding var seconds: Double?
+
+    var body: some View {
+        Section("Cover") { CoverPickerRow(load: load, seconds: $seconds) }
     }
 }

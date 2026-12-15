@@ -81,6 +81,8 @@ struct ClipEditorView: View {
     /// When set, the editor saves back to an existing scheduled post instead of offering Schedule.
     /// The scheduled post this re-edit replaces the video of (its page shows "Saving…" meanwhile).
     var postID: String? = nil
+    /// A Reel can have a cover frame (a carousel's cover is its first item).
+    var showsCover = true
     var onSaveToPost: ((URL, ClipSuggestion) async throws -> Void)? = nil
 
     @StateObject private var looper = LoopingPlayer()
@@ -198,6 +200,17 @@ struct ClipEditorView: View {
                     if !clip.onScreenText.trimmingCharacters(in: .whitespaces).isEmpty {
                         Text("To move it, hold the text in the preview and drag it up or down.")
                             .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
+                if showsCover && clip.carousel.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Cover").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        let url = analysis.url
+                        CoverPickerRow(load: { url }, start: clip.start, end: clip.end,
+                                       framing: framingBinding.wrappedValue, text: clip.onScreenText,
+                                       textColor: clip.textColorChoice.uiColor, textTop: clip.textTopValue,
+                                       textSeconds: clip.textDuration, seconds: $clip.coverSeconds)
                     }
                 }
 
@@ -337,10 +350,11 @@ struct ClipEditorView: View {
         var color: String?
         var top: Double?
         var framing: Framing
+        var cover: Double?
     }
     private var look: Look {
         Look(start: clip.start, end: clip.end, text: clip.onScreenText, seconds: clip.textSeconds,
-             color: clip.textColor, top: clip.textTop, framing: framingBinding.wrappedValue)
+             color: clip.textColor, top: clip.textTop, framing: framingBinding.wrappedValue, cover: clip.coverSeconds)
     }
     private var lookChanged: Bool { originalLook.map { $0 != look } ?? false }
 

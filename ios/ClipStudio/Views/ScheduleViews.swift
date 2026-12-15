@@ -43,12 +43,6 @@ struct ScheduleSheet: View {
                 YouTubeOptionsSection(isOn: $youtube, title: $youtubeTitle, busy: working != nil,
                                       postNow: { schedule(now: .youtube) }, hashtags: $youtubeTags,
                                       compact: true)
-                if clip.carousel.isEmpty {
-                    let url = analysis.url
-                    CoverPicker(load: { url }, start: clip.start, end: clip.end,
-                                framing: clip.framing ?? Framing.automatic(for: analysis.sourceSize),
-                                seconds: $clip.coverSeconds)
-                }
                 Section {
                     Label("This closes right away and saves in the background. Watch the bar at the top.",
                           systemImage: "arrow.up.circle")

@@ -432,20 +432,15 @@ struct PostEditSheet: View {
     /// The post's photos and videos while you edit them (added, removed, reordered, re-framed).
     @State private var entries: [PostEntry] = []
     @State private var originalEntries: [String] = []
-    /// A Reel's cover frame, in seconds (nil = Instagram picks).
-    @State private var coverSeconds: Double?
+    /// The carousel item open in its editor.
+    @State private var editingItem: UUID?
 
     private var editableFields: [String] {
         [title, caption, String(Int(when.timeIntervalSince1970 / 60)), String(autoPost), String(youtube),
-         youtubeTitle, youtubeTags, coverSeconds.map { String(Int(($0 * 10).rounded())) } ?? "-"]
+         youtubeTitle, youtubeTags]
     }
     private var mediaChanged: Bool { !originalEntries.isEmpty && entries.map(\.signature) != originalEntries }
     private var hasChanges: Bool { !original.isEmpty && (editableFields != original || mediaChanged) }
-    /// A single video (a Reel) that isn't being changed: it can have a cover frame.
-    private var canPickCover: Bool {
-        current.isEditable && current.media.count == 1 && current.media.first?.isVideo == true && !mediaChanged
-            && current.state != .posted
-    }
 
     /// The latest copy from the server (it changes after re-editing the clip).
     private var current: Post { posts.posts.first { $0.id == post.id } ?? post }
@@ -487,16 +482,14 @@ struct PostEditSheet: View {
                             ClipReeditView(post: current, plan: current.plan)
                         } label: {
                             Label(current.isCarousel ? "Edit the clip (item 1): trim, text and framing"
-                                  : current.plan != nil ? "Edit clip: trim, text and framing" : "Edit video: trim and framing",
+                                  : current.plan != nil ? "Edit clip: trim, text, framing and cover" : "Edit video: trim, framing and cover",
                                   systemImage: "scissors")
                         }
                     }
                 }
                 if current.isEditable && !current.media.isEmpty && !entries.isEmpty && current.state != .posted {
-                    PostCarouselSection(entries: $entries, post: current, disabled: jobs.isReplacingMedia(current.id))
-                }
-                if canPickCover, let first = current.media.first {
-                    CoverPicker(load: { try await posts.previewURL(for: first) }, seconds: $coverSeconds)
+                    PostCarouselSection(entries: $entries, post: current, disabled: jobs.isReplacingMedia(current.id),
+                                        editing: $editingItem)
                 }
                 if !current.isEditable && !current.isFullyPosted {
                     Section {
@@ -557,14 +550,9 @@ struct PostEditSheet: View {
                         let ytTitle = youtube ? fullYouTubeTitle : nil
                         let ytDescription = youtubeDescription
                         let newMedia = mediaChanged ? entries : nil
-                        let cover: Int?? = coverSeconds != post.coverMs.map({ Double($0) / 1000 }) && newMedia == nil
-                            ? .some(coverSeconds.map { Int(($0 * 1000).rounded()) }) : .none
                         JobCenter.shared.add(title.isEmpty ? "Post" : title, postID: target.id, replacesMedia: newMedia != nil) { report in
                             if let newMedia {
                                 try await PostCarouselSave.run(newMedia, post: target, posts: posts, report: report)
-                            }
-                            if let cover {
-                                try await posts.setCover(target, ms: cover)
                             }
                             report("Saving changes…", nil)
                             try await posts.update(target, title: title, publishAt: when, caption: caption, autoPost: autoPost,
@@ -581,7 +569,6 @@ struct PostEditSheet: View {
                 when = max(post.publishAt ?? Date(), Date().addingTimeInterval(120))
                 caption = post.caption
                 title = post.title
-                coverSeconds = post.coverMs.map { Double($0) / 1000 }
                 if entries.isEmpty {
                     entries = post.media.enumerated().map { PostEntry(remote: $1, wasFirst: $0 == 0) }
                     originalEntries = entries.map(\.signature)
@@ -596,6 +583,11 @@ struct PostEditSheet: View {
                 if original.isEmpty { original = editableFields }
             }
             .onDisappear { preview.stop() }
+            .sheet(item: Binding(get: { editingItem.map(EditingID.init) }, set: { editingItem = $0?.id })) { e in
+                if let i = entries.firstIndex(where: { $0.id == e.id }), entries[i].local != nil {
+                    ExtraItemEditor(item: Binding(get: { entries[i].local! }, set: { entries[i].local = $0 }), number: i + 1)
+                }
+            }
             .onChange(of: current.media.map(\.key)) { _, _ in
                 savedToPhotos = false
                 // The clip was re-edited (new files): follow it, unless you've changed the items here.
@@ -850,6 +842,7 @@ struct ClipReeditView: View {
         var c = plan?.suggestion ?? ClipSuggestion(start: 0, end: 1, title: post.title, why: "", onScreenText: "",
                                                    caption: post.caption, hashtags: [])
         if plan == nil { c.framing = Framing(zoom: 1) }
+        c.coverSeconds = post.coverMs.map { Double($0) / 1000 }
         _clip = State(initialValue: c)
         _status = State(initialValue: plan != nil ? "Finding the original video…" : "Downloading the video…")
     }
@@ -862,7 +855,7 @@ struct ClipReeditView: View {
                         Text("Editing the scheduled video. Its on-screen text is already part of the picture.")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.top, 6)
                     }
-                    ClipEditorView(clip: $clip, analysis: analysis, postID: post.id) { file, edited in
+                    ClipEditorView(clip: $clip, analysis: analysis, postID: post.id, showsCover: !post.isCarousel) { file, edited in
                         let latest = posts.posts.first { $0.id == post.id } ?? post
                         // A carousel also needs the clip at 4:5 (the tall one goes to YouTube).
                         var carousel: URL?

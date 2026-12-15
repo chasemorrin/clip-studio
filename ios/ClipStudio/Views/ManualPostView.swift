@@ -254,19 +254,12 @@ struct ManualPostView: View {
             if preparing && carousel.isEmpty {
                 HStack(spacing: 10) { ProgressView(); Text("Getting the photos and videos ready…").font(.subheadline) }
             } else {
-                CarouselStrip(items: $carousel, tile: { ExtraThumb(item: $0) }, isVideo: { $0.isVideo },
+                CarouselStrip(items: $carousel,
+                              trailing: AnyView(CarouselAddTile(picks: $addPicks, room: 10 - carousel.count, busy: preparing)),
+                              tile: { ExtraThumb(item: $0) }, isVideo: { $0.isVideo },
                               onTap: { editing = $0.id },
                               onRemove: { item in item.delete(); carousel.removeAll { $0.id == item.id } })
-                HStack {
-                    Text(formatLabel).font(.subheadline.weight(.semibold))
-                    Spacer()
-                    PhotosPicker(selection: $addPicks, maxSelectionCount: max(1, 10 - carousel.count),
-                                 matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
-                        Label("Add", systemImage: "plus")
-                    }
-                    .font(.footnote)
-                    .disabled(carousel.count >= 10 || preparing)
-                }
+                Text(formatLabel).font(.subheadline.weight(.semibold))
             }
         } footer: {
             Text("Posts at 4:5, the tallest Instagram allows for a carousel. Tap an item to frame it (and trim videos or add text), drag one onto another to reorder.")
@@ -286,7 +279,7 @@ struct ManualPostView: View {
         let pushBack = now == nil && self.pushBack
         let memo = JobMemo()
         let carousel = self.carousel
-        let cover = coverSeconds.map { Int(($0 * 1000).rounded()) }
+        let cover = CoverDefaults.ms(coverSeconds, length: .greatestFiniteMagnitude)
         if isCarousel {
             JobCenter.shared.add(name) { report in
                 if memo.extras == nil {

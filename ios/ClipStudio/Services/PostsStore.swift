@@ -276,7 +276,7 @@ final class PostsStore: ObservableObject {
                                 media: media, at: date, autoPost: autoPost, youtube: youtube, youtubeTitle: youtubeTitle,
                                 youtubeDescription: clip.youtubeDescription,
                                 plan: ClipPlan.json(clip: clip, assetId: sourceAssetID, projectId: sourceProjectID),
-                                coverMs: extraMedia.isEmpty ? clip.coverSeconds.map { Int(($0 * 1000).rounded()) } : nil)
+                                coverMs: extraMedia.isEmpty ? CoverDefaults.ms(clip.coverSeconds, length: clip.length) : nil)
     }
 
     /// Replaces a scheduled clip's video after re-editing it, and removes the old file.
@@ -298,8 +298,9 @@ final class PostsStore: ObservableObject {
             items = [["key": tall.key, "type": tall.type]]
             if let old = post.media.first { removed.append(old.key) }
         }
-        // Only the video changes here; the title and caption are edited on the post's page.
+        // Only the video (and a Reel's cover) changes here; the title and caption are edited on the post's page.
         var body: [String: Any] = ["media": items]
+        if !post.isCarousel { body["coverMs"] = CoverDefaults.ms(clip.coverSeconds, length: clip.length) }
         if let plan = ClipPlan.json(clip: clip, assetId: sourceAssetID, projectId: sourceProjectID) { body["plan"] = plan }
         try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: body)
         let kept = Set(items.compactMap { $0["key"] as? String })
