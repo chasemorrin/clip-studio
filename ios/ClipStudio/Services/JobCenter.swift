@@ -350,6 +350,9 @@ enum PostJobs {
                                                        youtube: youtube, youtubeTitle: youtubeTitle,
                                                        extraMedia: memo.extras ?? [], sourceAssetID: analysis.sourceAssetID,
                                                        sourceProjectID: analysis.sourceProjectID)
+                // Keep the clip's footage on this phone so it can always be edited again from the original.
+                await KeptFootage.keep(postID: memo.postID!, source: analysis.url, sourceOffset: analysis.sourceOffset,
+                                       start: clip.start, end: clip.end)
             }
             return try await finish(memo.postID!, posts: posts, when: when, now: now, pushBack: pushBack, report: report)
         }

@@ -244,6 +244,7 @@ final class PostsStore: ObservableObject {
             if !posts.isEmpty {
                 let keys = posts.flatMap { $0.media.map(\.key) + ($0.youtubeMedia.map { [$0.key] } ?? []) }
                 CarouselOriginals.prune(keeping: Set(keys))
+                KeptFootage.prune(keeping: Set(posts.filter { !$0.isFullyPosted }.map(\.id)))
             }
             updateWidget()
         } catch {

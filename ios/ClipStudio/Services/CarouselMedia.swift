@@ -1193,7 +1193,7 @@ enum PostCarouselSave {
                     continue
                 }
                 // The post's clip, with its original video on this phone: made at 4:5 straight from it.
-                if e.wasFirst, m.isVideo, let plan = post.plan, let made = try await clipAt45(plan: plan, report: report) {
+                if e.wasFirst, m.isVideo, let plan = post.plan, let made = try await clipAt45(plan: plan, postID: post.id, report: report) {
                     report("Uploading \(label)…", nil)
                     media.append(try await APIClient.shared.upload(file: made, contentType: "video/mp4"))
                     try? FileManager.default.removeItem(at: made)
@@ -1258,25 +1258,32 @@ enum PostCarouselSave {
         let keepsPlan = entries.first?.wasFirst == true && entries.first?.local == nil
         // A re-edited clip: its new trim, text and framing, and a Reel's cover.
         let newPlan = clipEdit.flatMap { c in
-            ClipPlan.json(clip: c.clip, assetId: c.usingOriginal ? c.analysis.sourceAssetID : nil,
-                          projectId: c.usingOriginal ? c.analysis.sourceProjectID : nil)
+            c.usingOriginal ? ClipPlan.json(clip: c.clip, assetId: c.analysis.sourceAssetID,
+                                            projectId: c.analysis.sourceProjectID, offset: c.analysis.sourceOffset) : nil
         }
         let cover = !carousel ? clipEdit.map { CoverDefaults.ms($0.clip.coverSeconds, length: $0.clip.length) } : nil
         report("Saving…", nil)
         try await posts.setMedia(post, media: media, youtube: carousel ? youtube : nil, keepsPlan: keepsPlan,
                                  plan: keepsPlan ? newPlan : nil, coverMs: cover)
+        // Keep the re-edited clip's footage on this phone, around its new trim.
+        if let c = clipEdit, c.usingOriginal {
+            await KeptFootage.keep(postID: post.id, source: c.analysis.url, sourceOffset: c.analysis.sourceOffset,
+                                   start: c.clip.start, end: c.clip.end)
+        }
     }
 
     /// The post's clip at 4:5, made from its original video (in Photos or Your footage), or nil if it isn't on this phone.
     @MainActor
-    private static func clipAt45(plan: ClipPlan, report: @escaping JobCenter.Report) async throws -> URL? {
-        guard let found = await ClipSource.find(plan) else { return nil }
+    private static func clipAt45(plan: ClipPlan, postID: String, report: @escaping JobCenter.Report) async throws -> URL? {
+        guard let found = await ClipSource.find(plan, postID: postID) else { return nil }
         let asset = AVURLAsset(url: found.url)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let n = try? await track.load(.naturalSize), let t = try? await track.load(.preferredTransform) else { return nil }
         let r = CGRect(origin: .zero, size: n).applying(t)
         let source = CGSize(width: abs(r.width), height: abs(r.height))
-        let clip = plan.suggestion
+        var clip = plan.suggestion
+        clip.start -= found.offset
+        clip.end -= found.offset
         report("Making the clip at 4:5…", 0)
         return try await ClipRenderer.render(source: found.url, start: clip.start, end: clip.end, text: clip.onScreenText,
                                              framing: clip.carouselFramingValue(source: source),

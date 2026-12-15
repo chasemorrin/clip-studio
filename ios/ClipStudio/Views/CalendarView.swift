@@ -1144,18 +1144,24 @@ struct PostMediaPreview: View {
 
 /// Finds a clip's original video on this phone: in Photos, or its copy in Your footage.
 enum ClipSource {
+    /// `offset`: where the file starts in the original (the clip's times are moved by it).
     @MainActor
-    static func find(_ plan: ClipPlan) async -> (url: URL, assetID: String?, projectID: UUID?)? {
+    static func find(_ plan: ClipPlan, postID: String? = nil) async -> (url: URL, assetID: String?, projectID: UUID?, offset: Double)? {
         // 1. The original in Photos.
         if !plan.assetId.isEmpty, let found = try? await SourceVideo.load(assetId: plan.assetId) {
-            return (found, plan.assetId, nil)
+            return (found, plan.assetId, nil, 0)
         }
         // 2. Its copy in Your footage (videos shared from Photos).
         if let id = plan.projectId.flatMap(UUID.init(uuidString:)), let project = ProjectStore.shared.project(id: id) {
-            if let copy = ProjectStore.shared.videoFile(for: project) { return (copy, nil, id) }
+            if let copy = ProjectStore.shared.videoFile(for: project) { return (copy, nil, id, 0) }
             if !project.assetID.isEmpty, let found = try? await SourceVideo.load(assetId: project.assetID) {
-                return (found, project.assetID, id)
+                return (found, project.assetID, id, 0)
             }
+        }
+        // 3. The stretch of footage this phone kept for the post.
+        if let postID, let kept = KeptFootage.find(postID: postID) {
+            return (kept.url, plan.assetId.isEmpty ? nil : plan.assetId,
+                    plan.projectId.flatMap(UUID.init(uuidString:)), kept.offset)
         }
         return nil
     }
@@ -1275,10 +1281,12 @@ struct ClipReeditView: View {
                 var url: URL?
                 var assetID: String?
                 var projectID: UUID?
-                if let plan, let found = await ClipSource.find(plan) {
+                var offset = 0.0
+                if let plan, let found = await ClipSource.find(plan, postID: post.id) {
                     url = found.url
                     assetID = found.assetID
                     projectID = found.projectID
+                    offset = found.offset
                 }
                 if url == nil {
                     // 3. Otherwise, the scheduled video itself.
@@ -1295,6 +1303,12 @@ struct ClipReeditView: View {
                 }
                 a.sourceAssetID = assetID
                 a.sourceProjectID = projectID
+                a.sourceOffset = offset
+                if offset > 0, usingOriginal {
+                    // Kept footage starts partway into the original: the clip's times move with it.
+                    clip.start = max(0, clip.start - offset)
+                    clip.end = max(clip.start + 1, clip.end - offset)
+                }
                 if plan == nil || !usingOriginal {
                     // The scheduled video already has its trim, text and framing baked in.
                     clip.start = 0

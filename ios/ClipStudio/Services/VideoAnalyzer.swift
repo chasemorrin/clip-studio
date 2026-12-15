@@ -22,6 +22,8 @@ struct VideoAnalysis {
     let sourceSize: CGSize          // upright size of the footage in pixels
     var sourceAssetID: String? = nil // the video in Photos, so a scheduled clip can be reopened later
     var sourceProjectID: UUID? = nil // its place in Your footage (holds a copy if it isn't in Photos)
+    /// Where this file starts in the original video (a kept stretch of footage starts partway in).
+    var sourceOffset: Double = 0
 
     /// Loudness scaled 0...1 for drawing a waveform.
     var waveform: [Float] {
