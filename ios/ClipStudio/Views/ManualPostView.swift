@@ -289,9 +289,9 @@ struct ManualPostView: View {
                 if yt, memo.media.isEmpty, let v = carousel.first(where: { $0.isVideo }) {
                     report("Making the video for YouTube…", 0)
                     let tall = try await ClipRenderer.render(
-                        source: v.url, start: v.startValue, end: v.endValue, text: v.textValue, framing: nil,
+                        source: v.url, start: v.startValue, end: v.endValue, text: v.textValue, framing: v.tallFramingValue,
                         textSeconds: v.textDuration, textColor: v.textColorChoice.uiColor,
-                        textTop: v.textTopValue * Double(Framing.canvas.height / Framing.carousel.height),
+                        textTop: v.tallTextTopValue,
                         fades: v.isTrimmed) { p in report("Making the video for YouTube…", p) }
                     report("Uploading the YouTube video…", nil)
                     let up = try await APIClient.shared.upload(file: tall, contentType: "video/mp4")

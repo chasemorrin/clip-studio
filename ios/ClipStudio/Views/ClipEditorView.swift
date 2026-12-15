@@ -85,6 +85,8 @@ struct ClipEditorView: View {
     var showsCover = true
     /// Editing a carousel item (not the post's clip): the 4:5 frame, and only the video itself.
     var carouselItem = false
+    /// A carousel item that's now on its own: edited in the vertical frame instead of 4:5.
+    var tallItem = false
     /// Re-editing from Edit Post: Done hands the edited clip back, and Edit Post's Save makes it.
     var onSaveLater: ((ClipSuggestion) -> Void)? = nil
     var onSaveToPost: ((URL, ClipSuggestion) async throws -> Void)? = nil
@@ -224,7 +226,8 @@ struct ClipEditorView: View {
                 }
 
                 if carouselItem {
-                    Text("Part of a carousel: it posts at 4:5, exactly like this preview.")
+                    Text(tallItem ? "It posts as a vertical video, exactly like this preview."
+                         : "Part of a carousel: it posts at 4:5, exactly like this preview.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if onSaveToPost == nil {
                     CarouselEditor(items: Binding(get: { clip.carousel },
@@ -293,7 +296,7 @@ struct ClipEditorView: View {
     /// Editing a clip that's already a post: only the video itself (length, text, framing) changes here.
     private var reEditing: Bool { onSaveToPost != nil || onSaveLater != nil }
     /// The output frame: vertical, or 4:5 for a carousel item.
-    private var canvas: CGSize { carouselItem ? Framing.carousel : Framing.canvas }
+    private var canvas: CGSize { carouselItem && !tallItem ? Framing.carousel : Framing.canvas }
 
     /// Caption, hashtags and YouTube title, for a new clip.
     @ViewBuilder

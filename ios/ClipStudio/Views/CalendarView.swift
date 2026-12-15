@@ -493,10 +493,10 @@ struct PostEditSheet: View {
                 // One video on its own posts as a vertical Reel; in a carousel, at 4:5.
                 let tall = !carousel && l.isVideo
                 return PreviewSpec(source: .local(l.url), isVideo: l.isVideo, start: l.startValue, end: l.isVideo ? l.endValue : nil,
-                                   framing: tall ? Framing.automatic(for: src) : l.framingValue,
+                                   framing: tall ? l.tallFramingValue : l.framingValue,
                                    sourceWidth: src.width, sourceHeight: src.height, text: l.isVideo ? l.textValue : "",
                                    textColor: l.textColor,
-                                   textTop: tall ? l.textTopValue * Double(Framing.canvas.height / Framing.carousel.height) : l.textTopValue,
+                                   textTop: tall ? l.tallTextTopValue : l.textTopValue,
                                    textSeconds: l.textDuration, tall: tall)
             }
             // Back to just the clip: its original full-height version (kept for YouTube).
@@ -627,7 +627,14 @@ struct PostEditSheet: View {
                 }
                 if current.isEditable && !current.media.isEmpty && !entries.isEmpty && current.state != .posted {
                     PostCarouselSection(entries: $entries, post: current, disabled: jobs.isReplacingMedia(current.id) || preparingItem,
-                                        onOpen: { open($0) }, onSelect: { i in withAnimation { page = i } })
+                                        onOpen: { open($0) },
+                                        // The item in the preview is always the one picked below, and the other way round.
+                                        selection: Binding(get: { entries.indices.contains(page) ? entries[page].id : nil },
+                                                           set: { id in
+                                                               if let i = entries.firstIndex(where: { $0.id == id }) {
+                                                                   withAnimation { page = i }
+                                                               }
+                                                           }))
                 }
                 if !current.isEditable && !current.isFullyPosted {
                     Section {
@@ -731,7 +738,8 @@ struct PostEditSheet: View {
             .onDisappear { preview.stop() }
             .navigationDestination(item: Binding(get: { editingItem.map(EditingID.init) }, set: { editingItem = $0?.id })) { e in
                 if let i = entries.firstIndex(where: { $0.id == e.id }), entries[i].local != nil {
-                    ExtraItemEditor(item: Binding(get: { entries[i].local! }, set: { entries[i].local = $0 }), number: i + 1)
+                    ExtraItemEditor(item: Binding(get: { entries[i].local! }, set: { entries[i].local = $0 }), number: i + 1,
+                                    alone: entries.count == 1)
                 }
             }
             .navigationDestination(isPresented: $reeditClip) {

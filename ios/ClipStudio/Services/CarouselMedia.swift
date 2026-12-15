@@ -25,6 +25,10 @@ struct ExtraMedia: Codable, Hashable, Identifiable {
     var textSeconds: Double? = nil
     var textColor: String? = nil
     var textTop: Double? = nil
+    /// When it posts on its own (one video, or YouTube's copy): how it sits in the vertical frame,
+    /// and where its text is there (nil = the usual starting framing, and the 4:5 spot scaled).
+    var tallFraming: Framing? = nil
+    var tallTextTop: Double? = nil
 
     static var folder: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -52,6 +56,8 @@ struct ExtraMedia: Codable, Hashable, Identifiable {
         return s <= 0 ? length : min(s, length)
     }
     var framingValue: Framing { framing ?? Framing.automatic(for: sourceSize, in: Framing.carousel) }
+    var tallFramingValue: Framing { tallFraming ?? Framing.automatic(for: sourceSize) }
+    var tallTextTopValue: Double { tallTextTop ?? textTopValue * Double(Framing.canvas.height / Framing.carousel.height) }
 
     func delete() {
         try? FileManager.default.removeItem(at: url)
@@ -421,10 +427,14 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
     let isVideo: (Item) -> Bool
     let onTap: (Item) -> Void
     let onRemove: (Item) -> Void
-    /// Called with an item's position when it's picked (Edit Post shows it in the preview).
-    var onSelect: ((Int) -> Void)? = nil
+    /// The picked item, when someone else keeps it (Edit Post: always the item in its preview).
+    var selection: Binding<UUID?>? = nil
 
-    @State private var selected: UUID?
+    @State private var ownSelection: UUID?
+    private var selected: UUID? {
+        get { selection?.wrappedValue ?? ownSelection }
+        nonmutating set { if let selection { selection.wrappedValue = newValue } else { ownSelection = newValue } }
+    }
     /// The tile being dragged, where it started, where it is now, and how far the finger has moved.
     @State private var dragging: UUID?
     @State private var dragFrom = 0
@@ -454,7 +464,7 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
         }
         .animation(.easeInOut(duration: 0.2), value: selected)
         .onChange(of: items.map(\.id)) { _, ids in
-            if let s = selected, !ids.contains(s) { selected = nil }
+            if selection == nil, let s = selected, !ids.contains(s) { selected = nil }
         }
     }
 
@@ -481,8 +491,8 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
         .zIndex(isDragging ? 1 : 0)
         .contentShape(Rectangle())
         .onTapGesture {
-            selected = selected == item.id ? nil : item.id
-            if selected != nil { onSelect?(i) }
+            // Kept by Edit Post: there's always one picked. On its own: tap again to unpick.
+            selected = selection == nil && selected == item.id ? nil : item.id
         }
         .gesture(
             LongPressGesture(minimumDuration: 0.3)
@@ -495,7 +505,7 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
                         dragging = item.id
                         dragFrom = items.firstIndex(where: { $0.id == item.id }) ?? i
                         dragAt = dragFrom
-                        selected = nil
+                        if selection == nil { selected = nil }
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     }
                     let dx = drag?.translation.width ?? 0
@@ -524,12 +534,12 @@ struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID
         HStack(spacing: 8) {
             Button { onTap(item) } label: { Label("Edit", systemImage: "slider.horizontal.3") }
             if i > 0 {
-                Button { withAnimation { items.swapAt(i, i - 1) }; onSelect?(i - 1) } label: {
+                Button { withAnimation { items.swapAt(i, i - 1) }; selected = item.id } label: {
                     Label("Earlier", systemImage: "arrow.left")
                 }
             }
             if i < items.count - 1 {
-                Button { withAnimation { items.swapAt(i, i + 1) }; onSelect?(i + 1) } label: {
+                Button { withAnimation { items.swapAt(i, i + 1) }; selected = item.id } label: {
                     Label("Later", systemImage: "arrow.right")
                 }
             }
@@ -726,6 +736,8 @@ struct EditingID: Identifiable, Hashable { let id: UUID }
 struct ExtraItemEditor: View {
     @Binding var item: ExtraMedia
     let number: Int
+    /// It's the only item: a video posts as a vertical Reel, so it's edited in that shape.
+    var alone = false
     @State private var image: UIImage?
     @State private var ready = false
 
@@ -733,7 +745,7 @@ struct ExtraItemEditor: View {
         Group {
             if ready && item.isVideo {
                 // A video gets the full clip editor (trim with the waveform, text, framing), at 4:5.
-                CarouselVideoEditor(item: $item, number: number)
+                CarouselVideoEditor(item: $item, number: number, tall: alone)
             } else if ready {
                 CarouselItemEditor(
                     title: "Photo \(number)",
@@ -771,6 +783,8 @@ struct ExtraItemEditor: View {
 struct CarouselVideoEditor: View {
     @Binding var item: ExtraMedia
     let number: Int
+    /// On its own: the vertical frame (its own framing and text spot), like the post's preview.
+    var tall = false
     @Environment(\.dismiss) private var dismiss
     @State private var analysis: VideoAnalysis?
     @State private var clip = ClipSuggestion(start: 0, end: 1, title: "", why: "", onScreenText: "", caption: "", hashtags: [])
@@ -781,7 +795,7 @@ struct CarouselVideoEditor: View {
     var body: some View {
         ZStack {
             if let analysis {
-                ClipEditorView(clip: $clip, analysis: analysis, showsCover: false, carouselItem: true)
+                ClipEditorView(clip: $clip, analysis: analysis, showsCover: false, carouselItem: true, tallItem: tall)
             } else if let failure {
                 ContentUnavailableView {
                     Label("Can't open this video", systemImage: "exclamationmark.triangle")
@@ -794,7 +808,7 @@ struct CarouselVideoEditor: View {
                 .padding()
             }
         }
-        .navigationTitle("Clip \(number)")
+        .navigationTitle(tall ? "Video" : "Clip \(number)")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -808,8 +822,13 @@ struct CarouselVideoEditor: View {
             item.text = c.onScreenText.isEmpty ? nil : c.onScreenText
             item.textSeconds = c.textSeconds
             item.textColor = c.textColor
-            item.textTop = c.textTop
-            if let f = c.framing { item.framing = f }
+            if tall {
+                item.tallTextTop = c.textTop
+                if let f = c.framing { item.tallFraming = f }
+            } else {
+                item.textTop = c.textTop
+                if let f = c.framing { item.framing = f }
+            }
         }
         .onDisappear { item.writeThumbnail() }
         .task {
@@ -820,10 +839,14 @@ struct CarouselVideoEditor: View {
                 }
                 var c = ClipSuggestion(start: item.startValue, end: item.end ?? a.duration, title: "Clip \(number)", why: "",
                                        onScreenText: item.textValue, caption: "", hashtags: [])
-                c.framing = item.framing ?? Framing.automatic(for: a.sourceSize, in: Framing.carousel)
+                if item.width == nil {
+                    item.width = Double(a.sourceSize.width); item.height = Double(a.sourceSize.height)
+                }
+                c.framing = tall ? item.tallFramingValue : (item.framing ?? Framing.automatic(for: a.sourceSize, in: Framing.carousel))
                 c.textSeconds = item.textSeconds
                 c.textColor = item.textColor
-                c.textTop = item.textTopValue
+                c.textTop = tall ? item.tallTextTopValue : item.textTopValue
+                c.title = tall ? "Video" : "Clip \(number)"
                 c.fromClaude = false
                 clip = c
                 if item.duration == nil { item.duration = a.duration }
@@ -1028,8 +1051,8 @@ struct PostCarouselSection: View {
     /// Opens an item in its editor (Edit Post shows it: a sheet opened from inside a form row
     /// closed Edit Post along with it).
     let onOpen: (PostEntry) -> Void
-    /// An item was picked in the strip (Edit Post shows it in the preview).
-    var onSelect: ((Int) -> Void)? = nil
+    /// The picked item, kept in step with Edit Post's preview.
+    var selection: Binding<UUID?>? = nil
     @EnvironmentObject var posts: PostsStore
 
     @State private var thumbs: [UUID: UIImage] = [:]
@@ -1049,7 +1072,7 @@ struct PostCarouselSection: View {
                                       if let local = e.local, !CarouselOriginals.keeps(local) { local.delete() }
                                       entries.removeAll { $0.id == e.id }
                                   },
-                                  onSelect: onSelect)
+                                  selection: selection)
                     .disabled(disabled || loading != nil)
                     if let loading {
                         HStack(spacing: 8) {
@@ -1196,9 +1219,9 @@ enum PostCarouselSave {
                 if youtube == nil, item.isVideo, !media.contains(where: { $0.type == "video" && $0.key != up.first?.key }) {
                     report("Making the YouTube version…", 0)
                     let tall = try await ClipRenderer.render(
-                        source: item.url, start: item.startValue, end: item.endValue, text: item.textValue, framing: nil,
+                        source: item.url, start: item.startValue, end: item.endValue, text: item.textValue, framing: item.tallFramingValue,
                         textSeconds: item.textDuration, textColor: item.textColorChoice.uiColor,
-                        textTop: item.textTopValue * Double(Framing.canvas.height / Framing.carousel.height),
+                        textTop: item.tallTextTopValue,
                         fades: item.isTrimmed) { p in report("Making the YouTube version…", p) }
                     let t = try await APIClient.shared.upload(file: tall, contentType: "video/mp4")
                     youtube = (key: t.key, type: "youtube")
@@ -1210,9 +1233,9 @@ enum PostCarouselSave {
                 let file: URL, type: String
                 if item.isVideo {
                     file = try await ClipRenderer.render(
-                        source: item.url, start: item.startValue, end: item.endValue, text: item.textValue, framing: nil,
+                        source: item.url, start: item.startValue, end: item.endValue, text: item.textValue, framing: item.tallFramingValue,
                         textSeconds: item.textDuration, textColor: item.textColorChoice.uiColor,
-                        textTop: item.textTopValue * Double(Framing.canvas.height / Framing.carousel.height),
+                        textTop: item.tallTextTopValue,
                         fades: item.isTrimmed) { p in report("Preparing \(label)…", p) }
                     type = "video/mp4"
                 } else {
