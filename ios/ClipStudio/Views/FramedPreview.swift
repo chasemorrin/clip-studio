@@ -5,6 +5,8 @@ import UIKit
 /// Shows the video through an AVPlayerLayer (keeps HDR and orientation right).
 struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
+    /// Fill the space (cropping the edges) instead of showing the whole picture.
+    var fill = false
 
     final class LayerView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -14,13 +16,14 @@ struct PlayerLayerView: UIViewRepresentable {
     func makeUIView(context: Context) -> LayerView {
         let v = LayerView()
         v.playerLayer.player = player
-        v.playerLayer.videoGravity = .resizeAspect
+        v.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
         v.backgroundColor = .clear
         return v
     }
 
     func updateUIView(_ uiView: LayerView, context: Context) {
         uiView.playerLayer.player = player
+        uiView.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
     }
 }
 

@@ -1401,7 +1401,10 @@ struct PostItemsPreview: View {
                             ClockedFramedPreview(player: player, spec: spec, framing: framing, clock: holder.clock,
                                                  onTap: { holder.toggle() })
                         } else {
-                            PlayerLayerView(player: player)
+                            // A posted file in a carousel that isn't 4:5 yet (the clip from when it was a
+                            // Reel): shown filling the 4:5 frame, the way it's made when you save.
+                            PlayerLayerView(player: player, fill: !spec.tall)
+                                .clipped()
                                 .contentShape(Rectangle())
                                 .onTapGesture { holder.toggle() }
                         }
@@ -1420,7 +1423,12 @@ struct PostItemsPreview: View {
                     ProgressView()
                 }
             } else if let image = pictures[spec.key] {
-                Image(uiImage: image).resizable().scaledToFit()
+                if spec.tall || spec.framing != nil {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                }
             } else {
                 ProgressView()
             }
