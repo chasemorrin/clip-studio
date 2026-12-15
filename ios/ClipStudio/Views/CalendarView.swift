@@ -957,6 +957,7 @@ struct PostMediaPreview: View {
 
 /// Finds a clip's original video on this phone: in Photos, or its copy in Your footage.
 enum ClipSource {
+    @MainActor
     static func find(_ plan: ClipPlan) async -> (url: URL, assetID: String?, projectID: UUID?)? {
         // 1. The original in Photos.
         if !plan.assetId.isEmpty, let found = try? await SourceVideo.load(assetId: plan.assetId) {
