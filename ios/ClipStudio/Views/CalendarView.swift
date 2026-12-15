@@ -908,9 +908,25 @@ final class PreviewClock: ObservableObject {
     @Published var length: Double = 0
 }
 
-/// The clip's length at the top, and a bar along the bottom with the playhead on a yellow dot
-/// showing the time. Drag the dot to move through the clip.
-struct PreviewScrubber: View {
+/// The clip's length, for the top corner of the preview.
+struct PreviewLengthLabel: View {
+    @ObservedObject var clock: PreviewClock
+
+    var body: some View {
+        Text(timecode(clock.length, tenths: true))
+            .font(.caption.monospacedDigit().weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(.black.opacity(0.5), in: Capsule())
+            .padding(8)
+            .opacity(clock.length > 0 ? 1 : 0)
+            .allowsHitTesting(false)
+    }
+}
+
+/// A bar along the bottom of the preview with the playhead on a yellow dot showing the time.
+/// Drag anywhere on it to move through the clip.
+struct PreviewScrubBar: View {
     @ObservedObject var clock: PreviewClock
     let seek: (Double) -> Void
     @State private var dragging: Double?
@@ -918,47 +934,35 @@ struct PreviewScrubber: View {
     var body: some View {
         let length = max(clock.length, 0.01)
         let t = min(dragging ?? clock.time, length)
-        VStack {
-            HStack {
-                Spacer()
-                Text(timecode(clock.length, tenths: true))
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(.black.opacity(0.5), in: Capsule())
-                    .padding(8)
+        GeometryReader { geo in
+            let w = geo.size.width
+            let x = CGFloat(t / length) * w
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.3)).frame(height: 4)
+                Capsule().fill(Theme.accent).frame(width: max(0, x), height: 4)
+                Text(timecode(t, tenths: true))
+                    .font(.caption2.monospacedDigit().weight(.bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(Theme.accent, in: Capsule())
+                    .fixedSize()
+                    .position(x: min(max(x, 22), w - 22), y: geo.size.height / 2)
             }
-            Spacer()
-            GeometryReader { geo in
-                let w = geo.size.width
-                let x = CGFloat(t / length) * w
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.3)).frame(height: 4)
-                    Capsule().fill(Theme.accent).frame(width: max(0, x), height: 4)
-                    Text(timecode(t, tenths: true))
-                        .font(.caption2.monospacedDigit().weight(.bold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(Theme.accent, in: Capsule())
-                        .fixedSize()
-                        .position(x: min(max(x, 22), w - 22), y: geo.size.height / 2)
-                }
-                .frame(height: geo.size.height)
-                .contentShape(Rectangle())
-                .highPriorityGesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { g in
-                            let v = Double(min(max(0, g.location.x), w) / max(1, w)) * length
-                            dragging = v
-                            seek(v)
-                        }
-                        .onEnded { _ in dragging = nil }
-                )
-            }
-            .frame(height: 30)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 10)
+            .frame(height: geo.size.height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        let v = Double(min(max(0, g.location.x), w) / max(1, w)) * length
+                        dragging = v
+                        seek(v)
+                    }
+                    .onEnded { _ in dragging = nil }
+            )
         }
+        .frame(height: 36)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
         .opacity(clock.length > 0 ? 1 : 0)
     }
 }
@@ -1301,6 +1305,13 @@ struct PostItemsPreview: View {
     @EnvironmentObject var posts: PostsStore
     @State private var pictures: [String: UIImage] = [:]
 
+    /// The item showing, when it's a video that's ready to play.
+    private var playingSpec: PreviewSpec? {
+        guard page < specs.count else { return nil }
+        let spec = specs[page]
+        return spec.isVideo && holder.player != nil && holder.key == spec.key ? spec : nil
+    }
+
     var body: some View {
         Group {
             if specs.count > 1 {
@@ -1309,11 +1320,23 @@ struct PostItemsPreview: View {
                         pageView(spec, active: page == i).tag(i)
                     }
                 }
-                .tabViewStyle(.page(indexDisplayMode: .always))
-                .aspectRatio(4 / 5, contentMode: .fit)
+                .tabViewStyle(.page(indexDisplayMode: .never))
             } else if let spec = specs.first {
                 pageView(spec, active: true)
-                    .aspectRatio(spec.tall ? 9 / 16 : 4 / 5, contentMode: .fit)
+            }
+        }
+        .aspectRatio(specs.count == 1 && specs[0].tall ? 9 / 16 : 4 / 5, contentMode: .fit)
+        // On top of the pager rather than inside it, so dragging the bar moves through the video
+        // and swiping anywhere above it moves between items.
+        .overlay(alignment: .topTrailing) {
+            if playingSpec != nil { PreviewLengthLabel(clock: holder.clock) }
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 6) {
+                if specs.count > 1 { pageDots }
+                if playingSpec != nil {
+                    PreviewScrubBar(clock: holder.clock) { holder.seek(to: $0) }
+                }
             }
         }
         .frame(maxHeight: 460)
@@ -1353,7 +1376,6 @@ struct PostItemsPreview: View {
                                 .allowsHitTesting(false)
                         }
                     }
-                    .overlay { PreviewScrubber(clock: holder.clock) { holder.seek(to: $0) } }
                 } else {
                     ProgressView()
                 }
@@ -1363,6 +1385,20 @@ struct PostItemsPreview: View {
                 ProgressView()
             }
         }
+    }
+
+    /// Which item is showing, above the scrub bar.
+    private var pageDots: some View {
+        HStack(spacing: 6) {
+            ForEach(specs.indices, id: \.self) { i in
+                Circle()
+                    .fill(i == page ? Color.white : Color.white.opacity(0.4))
+                    .frame(width: 7, height: 7)
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(.black.opacity(0.35), in: Capsule())
+        .allowsHitTesting(false)
     }
 
     /// The file for an item: the original here, or a downloaded copy of the posted file.
