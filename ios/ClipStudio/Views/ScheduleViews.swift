@@ -43,6 +43,12 @@ struct ScheduleSheet: View {
                 YouTubeOptionsSection(isOn: $youtube, title: $youtubeTitle, busy: working != nil,
                                       postNow: { schedule(now: .youtube) }, hashtags: $youtubeTags,
                                       compact: true)
+                if clip.carousel.isEmpty {
+                    let url = analysis.url
+                    CoverPicker(load: { url }, start: clip.start, end: clip.end,
+                                framing: clip.framing ?? Framing.automatic(for: analysis.sourceSize),
+                                seconds: $clip.coverSeconds)
+                }
                 Section {
                     Label("This closes right away and saves in the background. Watch the bar at the top.",
                           systemImage: "arrow.up.circle")
@@ -50,7 +56,7 @@ struct ScheduleSheet: View {
                 }
                 if !clip.carousel.isEmpty {
                     Section {
-                        Label("Carousel of \(clip.carousel.count + 1) on Instagram. YouTube gets just the clip.",
+                        Label("Carousel of \(clip.carousel.count + 1) on Instagram, at 4:5. YouTube gets the clip at full height. Instagram shows the first item as the cover.",
                               systemImage: "square.stack")
                             .font(.footnote)
                     }

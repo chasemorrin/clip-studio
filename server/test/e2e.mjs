@@ -454,6 +454,38 @@ try {
     const it = await itemById(r.json.item.id);
     assert.equal(it.youtube.state, "failed"); assert.match(it.youtube.error, /interrupted/);
   });
+  await check("a carousel posts its items to Instagram and only its tall clip to YouTube", async () => {
+    const square = await clipOf(400_000); // the clip at 4:5, for the carousel
+    const tall = await clipOf(900_000);   // the same clip at full height, for YouTube
+    const photo = (await api("PUT", "/v1/media", new Uint8Array(3000), { "content-type": "image/jpeg" })).json;
+    const before = new Set(containers.keys());
+    const r = await api("POST", "/v1/items", { title: "Carousel with clip", format: "carousel", caption: "c",
+      media: [{ key: square.key, type: "video" }, photo, { key: tall.key, type: "youtube" }],
+      publishAt: Math.floor(Date.now() / 1000) - 30, autoPost: true, youtube: true });
+    assert.equal(r.status, 201, JSON.stringify(r.json));
+    assert.equal(r.json.item.media.length, 3);
+    await tick(); await tick(); await tick(); await tick();
+    const made = [...containers.entries()].filter(([k]) => !before.has(k)).map(([, c]) => c.params);
+    const children = made.filter((p) => p.is_carousel_item === "true");
+    assert.equal(children.length, 2, JSON.stringify(made));
+    assert.equal(children[0].media_type, "VIDEO"); assert.ok(children[1].image_url);
+    const it = await itemById(r.json.item.id);
+    assert.equal(it.youtube.state, "posted", JSON.stringify(it.youtube));
+    assert.equal(state.ytUploads.at(-1).bytes, tall.bytes.length, "YouTube got the tall clip");
+  });
+  await check("a carousel's media can be reordered, and the YouTube copy needs a video", async () => {
+    const a = (await api("PUT", "/v1/media", new Uint8Array(3000), { "content-type": "image/jpeg" })).json;
+    const b = (await api("PUT", "/v1/media", new Uint8Array(3000), { "content-type": "image/jpeg" })).json;
+    const v = await clipOf(5000);
+    const r = await api("POST", "/v1/items", { title: "Reorder", format: "carousel", media: [a, b], publishAt: Math.floor(Date.now() / 1000) + 9000 });
+    const id = r.json.item.id;
+    const p = await api("PATCH", `/v1/items/${id}`, { media: [b, a, { key: v.key, type: "youtube" }], coverMs: 1500 });
+    assert.equal(p.status, 200, JSON.stringify(p.json));
+    const it = await itemById(id);
+    assert.deepEqual(it.media.map((m) => m.key), [b.key, a.key, v.key]);
+    assert.equal(it.media[2].type, "youtube"); assert.equal(it.coverMs, 1500);
+    assert.equal((await api("PATCH", `/v1/items/${id}`, { youtube: true })).status, 200, "the tall copy counts as a video for YouTube");
+  });
   await check("disconnect YouTube revokes access with Google", async () => {
     assert.equal((await api("POST", "/v1/youtube/disconnect")).json.disconnected, true);
     assert.equal((await api("GET", "/v1/me")).json.youtube, null);

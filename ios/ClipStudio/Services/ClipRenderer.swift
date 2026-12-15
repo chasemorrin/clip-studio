@@ -6,6 +6,8 @@ import UIKit
 /// Turns a suggestion into a finished 9:16 clip: trimmed, standard (non-HDR) color, text overlay, soft audio edges.
 enum ClipRenderer {
     static let renderSize = CGSize(width: 1080, height: 1920)
+    /// Carousel items: 4:5, the tallest shape Instagram accepts for a carousel.
+    static let carouselSize = CGSize(width: 1080, height: 1350)
     /// On-screen text size in output pixels, and how long it stays up.
     static let textSize: CGFloat = 76
     static let textSeconds: Double = 6.0
@@ -74,7 +76,8 @@ enum ClipRenderer {
 
     static func render(source: URL, start: Double, end: Double, text: String, framing: Framing?,
                        textSeconds: Double = ClipRenderer.textSeconds, textColor: UIColor = .white,
-                       textTop: Double = Double(ClipRenderer.textTop),
+                       textTop: Double = Double(ClipRenderer.textTop), canvas: CGSize = ClipRenderer.renderSize,
+                       fades: Bool = true,
                        progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         let asset = AVURLAsset(url: source)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else { throw RenderError.cantRead }
@@ -96,9 +99,9 @@ enum ClipRenderer {
         let preferred = try await videoTrack.load(.preferredTransform)
         let rect = CGRect(origin: .zero, size: natural).applying(preferred)
         let oriented = CGSize(width: abs(rect.width), height: abs(rect.height))
-        let target = renderSize
-        let place = (framing ?? Framing.automatic(for: oriented)).clamped(for: oriented)
-        let transform = place.transform(preferred: preferred, naturalSize: natural)
+        let target = canvas
+        let place = (framing ?? Framing.automatic(for: oriented, in: canvas)).clamped(for: oriented, in: canvas)
+        let transform = place.transform(preferred: preferred, naturalSize: natural, in: canvas)
 
         let instruction = AVMutableVideoCompositionInstruction()
         instruction.timeRange = CMTimeRange(start: .zero, duration: comp.duration)
@@ -119,12 +122,12 @@ enum ClipRenderer {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             video.animationTool = overlay(trimmed, seconds: min(max(textSeconds, 1), end - start), color: textColor,
-                                          top: CGFloat(textTop))
+                                          top: CGFloat(textTop), size: canvas)
         }
 
         // Short fades so the clip doesn't start or stop with a click.
         var mix: AVMutableAudioMix?
-        if let compAudio {
+        if let compAudio, fades {
             let p = AVMutableAudioMixInputParameters(track: compAudio)
             let d = comp.duration
             let fadeIn = CMTime(seconds: 0.12, preferredTimescale: 600)
@@ -253,9 +256,34 @@ enum ClipRenderer {
                          textTop: clip.textTopValue, progress: progress)
     }
 
+    /// The clip as a carousel's first item: 4:5, with its own carousel framing (or its Reels framing carried over).
+    static func renderCarousel(clip: ClipSuggestion, analysis: VideoAnalysis, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        try await render(source: analysis.url, start: clip.start, end: clip.end, text: clip.onScreenText,
+                         framing: clip.carouselFramingValue(source: analysis.sourceSize),
+                         textSeconds: clip.textDuration, textColor: clip.textColorChoice.uiColor,
+                         textTop: clip.carouselTextTop, canvas: carouselSize, progress: progress)
+    }
+
+    /// A photo in a carousel frame, exactly as framed in the editor. Full quality JPEG.
+    static func framedPhoto(_ image: UIImage, framing: Framing?, canvas: CGSize = carouselSize) -> Data? {
+        let source = image.size
+        guard source.width > 0, source.height > 0 else { return nil }
+        let place = (framing ?? Framing.automatic(for: source, in: canvas)).clamped(for: source, in: canvas)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let out = UIGraphicsImageRenderer(size: canvas, format: format).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: canvas))
+            ctx.cgContext.interpolationQuality = .high
+            image.draw(in: place.placedRect(for: source, in: canvas))
+        }
+        return out.jpegData(compressionQuality: 0.95)
+    }
+
     /// Small text near the top, over the first few seconds, fading in and out.
-    private static func overlay(_ text: String, seconds: Double, color: UIColor, top: CGFloat) -> AVVideoCompositionCoreAnimationTool {
-        let size = renderSize
+    private static func overlay(_ text: String, seconds: Double, color: UIColor, top: CGFloat,
+                                size: CGSize = renderSize) -> AVVideoCompositionCoreAnimationTool {
         let parent = CALayer()
         parent.frame = CGRect(origin: .zero, size: size)
         let videoLayer = CALayer()

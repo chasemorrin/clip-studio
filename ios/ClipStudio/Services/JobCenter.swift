@@ -305,6 +305,8 @@ final class JobMemo: @unchecked Sendable {
     var file: URL?
     var media: [(key: String, type: String)] = []
     var extras: [(key: String, type: String)]?
+    /// A carousel's clip at 4:5 (the tall one goes to YouTube).
+    var carouselFile: URL?
     var postID: String?
 }
 
@@ -330,6 +332,13 @@ enum PostJobs {
                     }
                 }
             }
+            // A carousel: the clip again at 4:5 for Instagram (the tall version goes to YouTube).
+            if !clip.carousel.isEmpty, memo.carouselFile == nil || !FileManager.default.fileExists(atPath: memo.carouselFile!.path) {
+                report("Making the clip for the carousel…", 0)
+                memo.carouselFile = try await ClipRenderer.renderCarousel(clip: clip, analysis: analysis) { p in
+                    report("Making the clip for the carousel…", p)
+                }
+            }
             if memo.extras == nil {
                 memo.extras = clip.carousel.isEmpty ? [] : try await ExtraMedia.upload(clip.carousel) { step, p in
                     report(step, p)
@@ -337,7 +346,7 @@ enum PostJobs {
             }
             if memo.postID == nil {
                 report("Uploading…", nil)
-                memo.postID = try await posts.schedule(file: memo.file!, clip: clip, at: when, autoPost: autoPost,
+                memo.postID = try await posts.schedule(file: memo.file!, carouselFile: memo.carouselFile, clip: clip, at: when, autoPost: autoPost,
                                                        youtube: youtube, youtubeTitle: youtubeTitle,
                                                        extraMedia: memo.extras ?? [], sourceAssetID: analysis.sourceAssetID,
                                                        sourceProjectID: analysis.sourceProjectID)

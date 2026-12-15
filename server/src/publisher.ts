@@ -2,7 +2,7 @@ import { Env, cleanupIfDone, nowSec, signedMediaUrl } from "./util";
 import { runYouTube } from "./youtube";
 import { IgAccount, IgError, containerStatus, createContainer, publishContainer, refreshTokens } from "./instagram";
 
-interface MediaRef { key: string; type: "video" | "image"; }
+interface MediaRef { key: string; type: "video" | "image" | "youtube"; }
 interface Row {
   id: string; user_id: string; format: string; caption: string; media: string; cover_ms: number | null;
   post_state: string; ig_children: string | null; ig_container_id: string | null; post_attempts: number;
@@ -27,7 +27,8 @@ async function step(env: Env, row: Row): Promise<void> {
   const acct = await account(env, row.user_id);
   if (!acct) return fail(env, row.id, "Connect your Instagram account in Settings, then schedule this again.");
   if (acct.expires_at < nowSec()) return fail(env, row.id, "Your Instagram connection expired. Reconnect it in Settings, then schedule this again.");
-  const media: MediaRef[] = JSON.parse(row.media || "[]");
+  // The "youtube" item is the tall version of a carousel's clip, for YouTube only.
+  const media: MediaRef[] = (JSON.parse(row.media || "[]") as MediaRef[]).filter((m) => m.type !== "youtube");
   const caption = row.caption || "";
 
   if (row.post_state === "queued") {

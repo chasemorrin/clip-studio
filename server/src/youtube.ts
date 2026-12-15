@@ -156,7 +156,8 @@ const clean = (s: string, max: number) => s.replace(/[<>]/g, "").trim().slice(0,
 /** Uploads one post's video. A resumable upload: one request with the details, then the file streamed from storage. */
 async function upload(env: Env, acct: YtAccount, row: Row): Promise<{ id: string; privacy: string }> {
   const media: { key: string; type: string }[] = JSON.parse(row.media || "[]");
-  const video = media.find((m) => m.type === "video");
+  // A carousel keeps a tall version of its clip for YouTube; otherwise the first video.
+  const video = media.find((m) => m.type === "youtube") ?? media.find((m) => m.type === "video");
   if (!video) throw new YtError("YouTube Shorts needs a video, and this post doesn't have one.");
   const obj = await env.MEDIA.get(video.key);
   if (!obj) throw new YtError("The video file isn't on the server anymore. Re-edit or re-upload the clip, then retry.");

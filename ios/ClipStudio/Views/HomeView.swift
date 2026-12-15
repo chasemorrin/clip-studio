@@ -264,11 +264,11 @@ struct HomeView: View {
         } else {
             Group {
                 if mode == .manual {
-                    PhotosPicker(selection: $manualPicks, maxSelectionCount: 10, matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
+                    PhotosPicker(selection: $manualPicks, maxSelectionCount: 10, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current, photoLibrary: .shared()) {
                         buttonLabel(loading ? "Opening…" : "Choose video or photos", icon: "photo.on.rectangle.angled")
                     }
                 } else {
-                    PhotosPicker(selection: $pick, matching: .videos, photoLibrary: .shared()) {
+                    PhotosPicker(selection: $pick, matching: .videos, preferredItemEncoding: .current, photoLibrary: .shared()) {
                         buttonLabel(loading ? "Opening video…" : "Choose footage", icon: "video.badge.plus")
                     }
                 }

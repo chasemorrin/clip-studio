@@ -429,12 +429,23 @@ struct PostEditSheet: View {
     @State private var original: [String] = []
     /// One shared player, so the video keeps playing (and isn't loaded again) when you scroll it off screen.
     @StateObject private var preview = PreviewPlayer()
+    /// The post's photos and videos while you edit them (added, removed, reordered, re-framed).
+    @State private var entries: [PostEntry] = []
+    @State private var originalEntries: [String] = []
+    /// A Reel's cover frame, in seconds (nil = Instagram picks).
+    @State private var coverSeconds: Double?
 
     private var editableFields: [String] {
         [title, caption, String(Int(when.timeIntervalSince1970 / 60)), String(autoPost), String(youtube),
-         youtubeTitle, youtubeTags]
+         youtubeTitle, youtubeTags, coverSeconds.map { String(Int(($0 * 10).rounded())) } ?? "-"]
     }
-    private var hasChanges: Bool { !original.isEmpty && editableFields != original }
+    private var mediaChanged: Bool { !originalEntries.isEmpty && entries.map(\.signature) != originalEntries }
+    private var hasChanges: Bool { !original.isEmpty && (editableFields != original || mediaChanged) }
+    /// A single video (a Reel) that isn't being changed: it can have a cover frame.
+    private var canPickCover: Bool {
+        current.isEditable && current.media.count == 1 && current.media.first?.isVideo == true && !mediaChanged
+            && current.state != .posted
+    }
 
     /// The latest copy from the server (it changes after re-editing the clip).
     private var current: Post { posts.posts.first { $0.id == post.id } ?? post }
@@ -470,14 +481,22 @@ struct PostEditSheet: View {
                             .listRowInsets(EdgeInsets())
                             .transition(.opacity)
                     }
-                    if current.isEditable, current.media.count == 1, current.media.first?.isVideo == true {
+                    if current.isEditable, current.media.first?.isVideo == true,
+                       current.media.count == 1 || current.plan != nil {
                         NavigationLink {
                             ClipReeditView(post: current, plan: current.plan)
                         } label: {
-                            Label(current.plan != nil ? "Edit clip: trim, text and framing" : "Edit video: trim and framing",
+                            Label(current.isCarousel ? "Edit the clip (item 1): trim, text and framing"
+                                  : current.plan != nil ? "Edit clip: trim, text and framing" : "Edit video: trim and framing",
                                   systemImage: "scissors")
                         }
                     }
+                }
+                if current.isEditable && !current.media.isEmpty && !entries.isEmpty && current.state != .posted {
+                    PostCarouselSection(entries: $entries, post: current, disabled: jobs.isReplacingMedia(current.id))
+                }
+                if canPickCover, let first = current.media.first {
+                    CoverPicker(load: { try await posts.previewURL(for: first) }, seconds: $coverSeconds)
                 }
                 if !current.isEditable && !current.isFullyPosted {
                     Section {
@@ -537,7 +556,16 @@ struct PostEditSheet: View {
                         let yt: Bool? = session.youtubeChannel != nil ? youtube : nil
                         let ytTitle = youtube ? fullYouTubeTitle : nil
                         let ytDescription = youtubeDescription
-                        JobCenter.shared.add(title.isEmpty ? "Post" : title, postID: target.id) { report in
+                        let newMedia = mediaChanged ? entries : nil
+                        let cover: Int?? = coverSeconds != post.coverMs.map({ Double($0) / 1000 }) && newMedia == nil
+                            ? .some(coverSeconds.map { Int(($0 * 1000).rounded()) }) : .none
+                        JobCenter.shared.add(title.isEmpty ? "Post" : title, postID: target.id, replacesMedia: newMedia != nil) { report in
+                            if let newMedia {
+                                try await PostCarouselSave.run(newMedia, post: target, posts: posts, report: report)
+                            }
+                            if let cover {
+                                try await posts.setCover(target, ms: cover)
+                            }
                             report("Saving changes…", nil)
                             try await posts.update(target, title: title, publishAt: when, caption: caption, autoPost: autoPost,
                                                    youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription)
@@ -553,6 +581,11 @@ struct PostEditSheet: View {
                 when = max(post.publishAt ?? Date(), Date().addingTimeInterval(120))
                 caption = post.caption
                 title = post.title
+                coverSeconds = post.coverMs.map { Double($0) / 1000 }
+                if entries.isEmpty {
+                    entries = post.media.enumerated().map { PostEntry(remote: $1, wasFirst: $0 == 0) }
+                    originalEntries = entries.map(\.signature)
+                }
                 autoPost = post.state == .scheduled || post.state == .failed
                 youtube = post.youtube.isOn
                 // The saved title already ends in its hashtags: split them back out to edit.
@@ -563,7 +596,14 @@ struct PostEditSheet: View {
                 if original.isEmpty { original = editableFields }
             }
             .onDisappear { preview.stop() }
-            .onChange(of: current.media.map(\.key)) { _, _ in savedToPhotos = false }
+            .onChange(of: current.media.map(\.key)) { _, _ in
+                savedToPhotos = false
+                // The clip was re-edited (new files): follow it, unless you've changed the items here.
+                if entries.map(\.signature) == originalEntries {
+                    entries = current.media.enumerated().map { PostEntry(remote: $1, wasFirst: $0 == 0) }
+                    originalEntries = entries.map(\.signature)
+                }
+            }
             // After re-editing the clip, pick up its new title and caption.
             .onChange(of: current.caption) { _, v in caption = v; original = editableFields }
             .onChange(of: current.title) { _, v in title = v; original = editableFields }
@@ -616,17 +656,20 @@ extension PostEditSheet {
 enum PostFiles {
     static func download(_ post: Post, posts: PostsStore) async throws -> [URL] {
         var got: [URL] = []
-        for m in post.media {
-            let remote = try await posts.previewURL(for: m)
-            let (tmp, response) = try await URLSession.shared.download(from: remote)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200 else { throw APIError(code: "http_\(code)", message: "the server answered \(code).") }
-            let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent("post-\(UUID().uuidString.prefix(8)).\(m.isVideo ? "mp4" : "jpg")")
-            try FileManager.default.moveItem(at: tmp, to: dest)
-            got.append(dest)
-        }
+        for m in post.media { got.append(try await download(m, posts: posts)) }
         return got
+    }
+
+    /// One of a post's files, downloaded to a temporary file.
+    static func download(_ m: MediaRef, posts: PostsStore) async throws -> URL {
+        let remote = try await posts.previewURL(for: m)
+        let (tmp, response) = try await URLSession.shared.download(from: remote)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else { throw APIError(code: "http_\(code)", message: "the server answered \(code).") }
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("post-\(UUID().uuidString.prefix(8)).\(m.type == "image" ? "jpg" : "mp4")")
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        return dest
     }
 
     static func saveToPhotos(_ file: URL, isVideo: Bool) async throws {
@@ -821,7 +864,12 @@ struct ClipReeditView: View {
                     }
                     ClipEditorView(clip: $clip, analysis: analysis, postID: post.id) { file, edited in
                         let latest = posts.posts.first { $0.id == post.id } ?? post
-                        try await posts.replaceClip(latest, file: file, clip: edited,
+                        // A carousel also needs the clip at 4:5 (the tall one goes to YouTube).
+                        var carousel: URL?
+                        if latest.isCarousel {
+                            carousel = try await ClipRenderer.renderCarousel(clip: edited, analysis: analysis) { _ in }
+                        }
+                        try await posts.replaceClip(latest, file: file, carouselFile: carousel, clip: edited,
                                                     sourceAssetID: usingOriginal ? analysis.sourceAssetID : nil,
                                                     sourceProjectID: usingOriginal ? analysis.sourceProjectID : nil)
                     }
@@ -872,10 +920,11 @@ struct ClipReeditView: View {
                     // 3. Otherwise, the scheduled video itself.
                     usingOriginal = false
                     status = "Downloading the scheduled video…"
-                    guard let first = try await PostFiles.download(post, posts: posts).first else {
+                    // A carousel keeps the clip at full height for YouTube: edit that one.
+                    guard let m = post.youtubeMedia ?? post.media.first(where: \.isVideo) else {
                         throw APIError(code: "missing", message: "This post has no video.")
                     }
-                    url = first
+                    url = try await PostFiles.download(m, posts: posts)
                 }
                 var a = try await VideoAnalyzer.analyze(url: url!, minimumDuration: 1, requireAudio: false) { p, label in
                     Task { @MainActor in progress = p; status = label }

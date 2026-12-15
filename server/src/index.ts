@@ -171,7 +171,10 @@ async function applyFields(env: Env, uid: string, body: any, current: ItemRow | 
   if ("plan" in body) f.plan = body.plan == null ? null : JSON.stringify(body.plan).slice(0, 100_000);
   if ("coverMs" in body) f.cover_ms = Number.isFinite(body.coverMs) ? Math.max(0, Math.round(body.coverMs)) : null;
   if (Array.isArray(body.media)) {
-    const media = body.media.slice(0, 10).map((m: any) => ({ key: String(m.key), type: m.type === "image" ? "image" : "video" }));
+    // "youtube": the full 9:16 version of a carousel's clip, for YouTube only (Instagram skips it).
+    const media = body.media.slice(0, 11).map((m: any) => ({
+      key: String(m.key), type: m.type === "image" ? "image" : m.type === "youtube" ? "youtube" : "video",
+    }));
     for (const m of media) {
       const own = await env.DB.prepare("SELECT 1 FROM media WHERE key = ? AND user_id = ?").bind(m.key, uid).first();
       if (!own) throw new HttpError(400, "bad_media", "One of the attached files wasn't found. Upload it again.");
@@ -194,7 +197,7 @@ async function applyFields(env: Env, uid: string, body: any, current: ItemRow | 
         const publishAt = (f.publish_at as number | null | undefined) ?? current?.publish_at;
         const media: { type: string }[] = JSON.parse((f.media as string) ?? current?.media ?? "[]");
         if (!publishAt) throw new HttpError(400, "no_time", "Pick a date and time to post.");
-        if (!media.some((m) => m.type === "video")) throw new HttpError(400, "no_video", "YouTube Shorts needs a video. Photos can only go to Instagram.");
+        if (!media.some((m) => m.type === "video" || m.type === "youtube")) throw new HttpError(400, "no_video", "YouTube Shorts needs a video. Photos can only go to Instagram.");
         if (current?.yt_state !== "queued") { f.yt_state = "queued"; f.yt_error = null; f.yt_attempts = 0; f.yt_due_at = null; }
       }
     } else if (current?.yt_state !== "posted") {

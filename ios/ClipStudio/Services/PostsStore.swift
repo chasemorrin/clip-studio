@@ -25,7 +25,13 @@ struct Post: Identifiable, Hashable {
     var postState: String?
     var postError: String?
     var permalink: URL?
+    /// What posts on Instagram, in order.
     var media: [MediaRef] = []
+    /// A carousel's clip at full height, for YouTube only.
+    var youtubeMedia: MediaRef?
+    /// A Reel's cover frame, in milliseconds into the video (nil = Instagram picks).
+    var coverMs: Int?
+    var isCarousel: Bool { media.count > 1 }
     var plan: ClipPlan?
     var youtube = YouTubeStatus()
 
@@ -77,9 +83,12 @@ struct Post: Identifiable, Hashable {
         postState = d["postState"] as? String
         postError = d["postError"] as? String
         permalink = (d["permalink"] as? String).flatMap(URL.init(string:))
-        media = (d["media"] as? [[String: Any]] ?? []).compactMap { m in
+        let all = (d["media"] as? [[String: Any]] ?? []).compactMap { m in
             (m["key"] as? String).map { MediaRef(key: $0, type: m["type"] as? String ?? "video") }
         }
+        media = all.filter { $0.type != "youtube" }
+        youtubeMedia = all.first { $0.type == "youtube" }
+        coverMs = (d["coverMs"] as? NSNumber)?.intValue
         plan = ClipPlan(json: d["plan"])
         youtube = YouTubeStatus(d["youtube"] as? [String: Any])
     }
@@ -252,33 +261,76 @@ final class PostsStore: ObservableObject {
 
     /// Uploads a finished clip and puts it on the calendar. Returns the new post's id.
     @discardableResult
-    func schedule(file: URL, clip: ClipSuggestion, at date: Date, autoPost: Bool, youtube: Bool = false, youtubeTitle: String? = nil,
-                  extraMedia: [(key: String, type: String)] = [], sourceAssetID: String? = nil,
+    func schedule(file: URL, carouselFile: URL? = nil, clip: ClipSuggestion, at date: Date, autoPost: Bool, youtube: Bool = false,
+                  youtubeTitle: String? = nil, extraMedia: [(key: String, type: String)] = [], sourceAssetID: String? = nil,
                   sourceProjectID: UUID? = nil) async throws -> String {
-        let media = try await APIClient.shared.upload(file: file)
-        // Extra photos/videos make it a carousel; YouTube still gets the clip (the first video).
+        let tall = try await APIClient.shared.upload(file: file)
+        var media: [(key: String, type: String)] = [tall]
+        if !extraMedia.isEmpty {
+            // A carousel: the clip at 4:5 first, then the photos and videos, plus the tall clip for YouTube only.
+            let first = try await APIClient.shared.upload(file: carouselFile ?? file)
+            media = [first] + extraMedia + [(key: tall.key, type: "youtube")]
+        }
         return try await create(title: clip.title, caption: clip.fullCaption, notes: clip.why,
                                 format: extraMedia.isEmpty ? "reel" : "carousel",
-                                media: [media] + extraMedia, at: date, autoPost: autoPost, youtube: youtube, youtubeTitle: youtubeTitle,
+                                media: media, at: date, autoPost: autoPost, youtube: youtube, youtubeTitle: youtubeTitle,
                                 youtubeDescription: clip.youtubeDescription,
-                                plan: ClipPlan.json(clip: clip, assetId: sourceAssetID, projectId: sourceProjectID))
+                                plan: ClipPlan.json(clip: clip, assetId: sourceAssetID, projectId: sourceProjectID),
+                                coverMs: extraMedia.isEmpty ? clip.coverSeconds.map { Int(($0 * 1000).rounded()) } : nil)
     }
 
     /// Replaces a scheduled clip's video after re-editing it, and removes the old file.
-    func replaceClip(_ post: Post, file: URL, clip: ClipSuggestion, sourceAssetID: String?,
+    /// `carouselFile`: the clip at 4:5, for a carousel (the tall `file` then goes to YouTube).
+    func replaceClip(_ post: Post, file: URL, carouselFile: URL? = nil, clip: ClipSuggestion, sourceAssetID: String?,
                      sourceProjectID: UUID? = nil) async throws {
-        let media = try await APIClient.shared.upload(file: file)
-        // Only the clip (the first item) changes; a carousel's other items stay.
-        let rest = post.media.dropFirst().map { ["key": $0.key, "type": $0.type] }
+        let tall = try await APIClient.shared.upload(file: file)
+        var items: [[String: Any]]
+        var removed: [String] = []
+        if post.isCarousel {
+            // The clip (the first item) changes; the carousel's other items stay.
+            let first = try await APIClient.shared.upload(file: carouselFile ?? file)
+            items = [["key": first.key, "type": first.type]]
+                + post.media.dropFirst().map { ["key": $0.key, "type": $0.type] }
+                + [["key": tall.key, "type": "youtube"]]
+            if let old = post.media.first { removed.append(old.key) }
+            if let old = post.youtubeMedia { removed.append(old.key) }
+        } else {
+            items = [["key": tall.key, "type": tall.type]]
+            if let old = post.media.first { removed.append(old.key) }
+        }
         // Only the video changes here; the title and caption are edited on the post's page.
-        var body: [String: Any] = [
-            "media": [["key": media.key, "type": media.type]] + rest,
-        ]
+        var body: [String: Any] = ["media": items]
         if let plan = ClipPlan.json(clip: clip, assetId: sourceAssetID, projectId: sourceProjectID) { body["plan"] = plan }
         try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: body)
-        if let old = post.media.first, old.key != media.key {
-            _ = try? await APIClient.shared.request("DELETE", "v1/media/\(old.key)")
+        let kept = Set(items.compactMap { $0["key"] as? String })
+        for key in removed where !kept.contains(key) {
+            _ = try? await APIClient.shared.request("DELETE", "v1/media/\(key)")
         }
+        await refresh()
+    }
+
+    /// Changes a post's media (Edit Post's carousel: added, removed or reordered items).
+    /// `youtube`: the tall clip kept for YouTube, if any. Files no longer used are removed.
+    func setMedia(_ post: Post, media: [(key: String, type: String)], youtube: (key: String, type: String)?,
+                  keepsPlan: Bool = true) async throws {
+        var items = media.map { ["key": $0.key, "type": $0.type] as [String: Any] }
+        if media.count > 1, let youtube { items.append(["key": youtube.key, "type": "youtube"]) }
+        var body: [String: Any] = ["media": items]
+        if !keepsPlan { body["plan"] = NSNull() }
+        let format = media.count > 1 ? "carousel" : (media.first?.type == "video" ? "reel" : "photo")
+        body["format"] = format
+        try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: body)
+        let kept = Set(items.compactMap { $0["key"] as? String })
+        let before = post.media.map(\.key) + (post.youtubeMedia.map { [$0.key] } ?? [])
+        for key in before where !kept.contains(key) {
+            _ = try? await APIClient.shared.request("DELETE", "v1/media/\(key)")
+        }
+        await refresh()
+    }
+
+    /// Sets a Reel's cover frame (milliseconds into the video, or nil to let Instagram pick).
+    func setCover(_ post: Post, ms: Int?) async throws {
+        try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: ["coverMs": ms.map { $0 as Any } ?? NSNull()])
         await refresh()
     }
 
@@ -295,7 +347,7 @@ final class PostsStore: ObservableObject {
     @discardableResult
     func create(title: String, caption: String, notes: String = "", format: String,
                 media: [(key: String, type: String)], at date: Date, autoPost: Bool, youtube: Bool = false, youtubeTitle: String? = nil,
-                youtubeDescription: String? = nil, plan: [String: Any]? = nil) async throws -> String {
+                youtubeDescription: String? = nil, plan: [String: Any]? = nil, coverMs: Int? = nil) async throws -> String {
         var body: [String: Any] = [
             "title": title,
             "pillar": "live",
@@ -312,6 +364,7 @@ final class PostsStore: ObservableObject {
         if let youtubeTitle, !youtubeTitle.isEmpty { body["ytTitle"] = String(youtubeTitle.prefix(100)) }
         if let youtubeDescription, youtubeDescription != caption { body["ytDescription"] = youtubeDescription }
         if let plan { body["plan"] = plan }
+        if let coverMs { body["coverMs"] = coverMs }
         // Made from an idea (Ideas → Add media): the idea becomes this post, keeping its title and breakdown.
         if let idea = IdeaLink.shared.idea {
             body["title"] = idea.title.isEmpty ? title : idea.title

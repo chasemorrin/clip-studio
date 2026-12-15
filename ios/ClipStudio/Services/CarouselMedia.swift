@@ -4,14 +4,29 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// A photo or video added after a clip to make a carousel. The file is copied into the app's own
-/// folder so it's still there when you come back to the clip later.
+/// A photo or video in a carousel. The file is copied into the app's own folder (at full quality)
+/// so it's still there when you come back to it later. Each item has its own framing in the
+/// carousel's 4:5 frame; videos also have their own trim and on-screen text.
 struct ExtraMedia: Codable, Hashable, Identifiable {
     var id = UUID()
     var fileName: String
     var isVideo: Bool
+    /// The picture's upright size and (videos) length, read when it's added.
+    var width: Double? = nil
+    var height: Double? = nil
+    var duration: Double? = nil
+    /// How it sits in the 4:5 frame (nil = filling it, centered).
+    var framing: Framing? = nil
+    /// Videos: the part to use (nil = all of it).
+    var start: Double? = nil
+    var end: Double? = nil
+    /// Videos: on-screen text, like a clip's.
+    var text: String? = nil
+    var textSeconds: Double? = nil
+    var textColor: String? = nil
+    var textTop: Double? = nil
 
-    private static var folder: URL {
+    static var folder: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("CarouselMedia", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -23,68 +38,172 @@ struct ExtraMedia: Codable, Hashable, Identifiable {
 
     var thumbnail: UIImage? { UIImage(contentsOfFile: thumbURL.path) }
 
+    var sourceSize: CGSize { CGSize(width: width ?? 1080, height: height ?? 1350) }
+    var startValue: Double { start ?? 0 }
+    var endValue: Double { end ?? duration ?? 0 }
+    var length: Double { max(0, endValue - startValue) }
+    var isTrimmed: Bool { startValue > 0.05 || (duration.map { endValue < $0 - 0.05 } ?? false) }
+    var textValue: String { text ?? "" }
+    var textColorChoice: TextColorChoice { textColor.flatMap(TextColorChoice.init(rawValue:)) ?? TextDefaults.color }
+    /// The text's spot in the 4:5 frame (the same place as a Reel's, scaled).
+    var textTopValue: Double { textTop ?? Double(ClipRenderer.textTop) * Double(Framing.carousel.height / Framing.canvas.height) }
+    var textDuration: Double {
+        let s = textSeconds ?? TextDefaults.seconds
+        return s <= 0 ? length : min(s, length)
+    }
+    var framingValue: Framing { framing ?? Framing.automatic(for: sourceSize, in: Framing.carousel) }
+
     func delete() {
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(at: thumbURL)
     }
 
-    /// Copies picked photos and videos into the app (up to `limit`).
+    // MARK: Adding
+
+    /// Copies picked photos and videos into the app (up to `limit`), as the originals.
     static func load(_ picks: [PhotosPickerItem], limit: Int) async throws -> [ExtraMedia] {
         var out: [ExtraMedia] = []
         for pick in picks.prefix(limit) {
-            let id = UUID()
             if pick.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
                 guard let movie = try await pick.loadTransferable(type: Movie.self) else { continue }
-                let name = "\(id.uuidString).\(movie.url.pathExtension.isEmpty ? "mov" : movie.url.pathExtension)"
-                let dest = folder.appendingPathComponent(name)
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.copyItem(at: movie.url, to: dest)
-                let item = ExtraMedia(id: id, fileName: name, isVideo: true)
-                let gen = AVAssetImageGenerator(asset: AVURLAsset(url: dest))
-                gen.appliesPreferredTrackTransform = true
-                gen.maximumSize = CGSize(width: 300, height: 300)
-                if let cg = try? await gen.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image {
-                    try? UIImage(cgImage: cg).jpegData(compressionQuality: 0.7)?.write(to: item.thumbURL)
-                }
-                out.append(item)
-            } else if let data = try await pick.loadTransferable(type: Data.self), let image = UIImage(data: data) {
-                let name = "\(id.uuidString).jpg"
-                guard let jpg = image.jpegData(compressionQuality: 0.92) else { continue }
-                try jpg.write(to: folder.appendingPathComponent(name))
-                let item = ExtraMedia(id: id, fileName: name, isVideo: false)
-                let side: CGFloat = 300
-                let scale = side / max(image.size.width, image.size.height, 1)
-                let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-                let thumb = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-                try? thumb.jpegData(compressionQuality: 0.7)?.write(to: item.thumbURL)
-                out.append(item)
+                if let item = try await video(at: movie.url, moving: true) { out.append(item) }
+            } else if let data = try await pick.loadTransferable(type: Data.self) {
+                if let item = photo(data: data) { out.append(item) }
             }
         }
         return out
     }
 
-    /// Prepares each item for Instagram and uploads it. Reports progress as (label, fraction or nil).
-    @MainActor
-    static func upload(_ items: [ExtraMedia], status: @escaping (String, Double?) -> Void) async throws -> [(key: String, type: String)] {
-        var media: [(key: String, type: String)] = []
-        for (i, item) in items.enumerated() {
-            let label = "item \(i + 2) of \(items.count + 1)"
-            if item.isVideo {
-                status("Preparing \(label)…", 0)
-                let file = try await ClipRenderer.renderAsIs(source: item.url) { p in
-                    Task { @MainActor in status("Preparing \(label)…", p) }
-                }
-                status("Uploading \(label)…", nil)
-                media.append(try await APIClient.shared.upload(file: file, contentType: "video/mp4"))
-                try? FileManager.default.removeItem(at: file)
-            } else {
-                status("Uploading \(label)…", nil)
-                guard let image = UIImage(contentsOfFile: item.url.path), let data = ClipRenderer.instagramJPEG(from: image) else { continue }
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent("photo-\(UUID().uuidString.prefix(8)).jpg")
-                try data.write(to: file)
-                media.append(try await APIClient.shared.upload(file: file, contentType: "image/jpeg"))
-                try? FileManager.default.removeItem(at: file)
+    /// A video file as a carousel item (copied, or moved if it's a temporary file).
+    static func video(at source: URL, moving: Bool = false) async throws -> ExtraMedia? {
+        let id = UUID()
+        let name = "\(id.uuidString).\(source.pathExtension.isEmpty ? "mov" : source.pathExtension)"
+        let dest = folder.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: dest)
+        if moving, (try? FileManager.default.moveItem(at: source, to: dest)) != nil {
+        } else {
+            try FileManager.default.copyItem(at: source, to: dest)
+        }
+        var item = ExtraMedia(id: id, fileName: name, isVideo: true)
+        await item.readInfo()
+        item.writeThumbnail()
+        return item
+    }
+
+    /// A photo's original data as a carousel item (HEIC and JPEG kept as they are).
+    static func photo(data: Data) -> ExtraMedia? {
+        guard let image = UIImage(data: data) else { return nil }
+        let id = UUID()
+        let name = "\(id.uuidString).img"
+        guard (try? data.write(to: folder.appendingPathComponent(name))) != nil else { return nil }
+        let up = image.size
+        var item = ExtraMedia(id: id, fileName: name, isVideo: false, width: Double(up.width), height: Double(up.height))
+        item.framing = nil
+        item.writeThumbnail(image: image)
+        return item
+    }
+
+    /// A photo already in memory (shared from Photos) as a carousel item.
+    static func photo(image: UIImage) -> ExtraMedia? {
+        guard let data = image.jpegData(compressionQuality: 0.95) else { return nil }
+        return photo(data: data)
+    }
+
+    /// Fills in the size and length (items saved before these were kept, or just added).
+    mutating func readInfo() async {
+        if isVideo {
+            let asset = AVURLAsset(url: url)
+            if let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let natural = try? await track.load(.naturalSize),
+               let t = try? await track.load(.preferredTransform) {
+                let r = CGRect(origin: .zero, size: natural).applying(t)
+                width = Double(abs(r.width)); height = Double(abs(r.height))
             }
+            if let d = try? await asset.load(.duration).seconds, d.isFinite { duration = d }
+        } else if let image = UIImage(contentsOfFile: url.path) {
+            width = Double(image.size.width); height = Double(image.size.height)
+        }
+    }
+
+    /// A small picture of the item as it will look in the carousel (framed), for the strip.
+    func writeThumbnail(image: UIImage? = nil) {
+        var picture = image
+        if picture == nil {
+            if isVideo {
+                let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                gen.appliesPreferredTrackTransform = true
+                gen.maximumSize = CGSize(width: 900, height: 900)
+                gen.requestedTimeToleranceBefore = .zero
+                gen.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+                picture = (try? gen.copyCGImage(at: CMTime(seconds: startValue + 0.3, preferredTimescale: 600), actualTime: nil))
+                    .map { UIImage(cgImage: $0) }
+            } else {
+                picture = UIImage(contentsOfFile: url.path)
+            }
+        }
+        guard let picture else { return }
+        Self.writeFramedThumb(picture, framing: framingValue, source: sourceSize, to: thumbURL)
+    }
+
+    /// Draws a picture through a framing into a small 4:5 thumbnail.
+    static func writeFramedThumb(_ picture: UIImage, framing: Framing, source: CGSize, to url: URL) {
+        let thumb = framed(picture, framing: framing, source: source, canvas: Framing.carousel, width: 240)
+        try? thumb.jpegData(compressionQuality: 0.8)?.write(to: url, options: .atomic)
+    }
+
+    /// A picture drawn through a framing, small (`width` pixels wide), at the frame's shape.
+    static func framed(_ picture: UIImage, framing: Framing, source: CGSize, canvas: CGSize, width: CGFloat) -> UIImage {
+        let small = CGSize(width: width, height: (width * canvas.height / canvas.width).rounded())
+        let k = small.width / canvas.width
+        let placed = framing.clamped(for: source, in: canvas).placedRect(for: source, in: canvas)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: small, format: format).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: small))
+            picture.draw(in: CGRect(x: placed.minX * k, y: placed.minY * k, width: placed.width * k, height: placed.height * k))
+        }
+    }
+
+    // MARK: Posting
+
+    /// The finished file for Instagram: a 4:5 JPEG or a 4:5 video (trimmed, framed, with its text).
+    func render(progress: @escaping @Sendable (Double) -> Void) async throws -> (file: URL, contentType: String) {
+        var me = self
+        if me.width == nil || (me.isVideo && me.duration == nil) { await me.readInfo() }
+        if me.isVideo {
+            let file = try await ClipRenderer.render(source: me.url, start: me.startValue, end: me.endValue, text: me.textValue,
+                                                     framing: me.framingValue, textSeconds: me.textDuration,
+                                                     textColor: me.textColorChoice.uiColor, textTop: me.textTopValue,
+                                                     canvas: ClipRenderer.carouselSize, fades: me.isTrimmed,
+                                                     progress: progress)
+            return (file, "video/mp4")
+        }
+        guard let image = UIImage(contentsOfFile: me.url.path),
+              let data = ClipRenderer.framedPhoto(image, framing: me.framingValue) else {
+            throw ClipRenderer.RenderError.cantRead
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("photo-\(UUID().uuidString.prefix(8)).jpg")
+        try data.write(to: file)
+        progress(1)
+        return (file, "image/jpeg")
+    }
+
+    /// Makes and uploads each item. Reports progress as (label, fraction or nil).
+    /// `first` is the number shown for the first of these (the clip is item 1 when there is one).
+    @MainActor
+    static func upload(_ items: [ExtraMedia], first: Int = 2, total: Int? = nil,
+                       status: @escaping (String, Double?) -> Void) async throws -> [(key: String, type: String)] {
+        var media: [(key: String, type: String)] = []
+        let total = total ?? (items.count + first - 1)
+        for (i, item) in items.enumerated() {
+            let label = "item \(i + first) of \(total)"
+            status("Preparing \(label)…", 0)
+            let made = try await item.render { p in Task { @MainActor in status("Preparing \(label)…", p) } }
+            status("Uploading \(label)…", nil)
+            media.append(try await APIClient.shared.upload(file: made.file, contentType: made.contentType))
+            try? FileManager.default.removeItem(at: made.file)
         }
         return media
     }
@@ -237,12 +356,133 @@ struct YouTubeTitlePreview: View {
     }
 }
 
-/// Add photos or videos after the clip to post a carousel on Instagram.
+// MARK: - The carousel strip
+
+/// A row of carousel tiles: tap one to edit it, drag one onto another to change the order,
+/// or touch and hold for more. The first tile can be fixed (a clip that always comes first).
+struct CarouselStrip<Item: Identifiable, Tile: View>: View where Item.ID == UUID {
+    @Binding var items: [Item]
+    /// Item numbers start here (2 when a fixed clip comes first).
+    var firstNumber = 1
+    var fixedFirst: AnyView? = nil
+    let tile: (Item) -> Tile
+    let isVideo: (Item) -> Bool
+    let onTap: (Item) -> Void
+    let onRemove: (Item) -> Void
+
+    @State private var target: UUID?
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if let fixedFirst { fixedFirst }
+                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                    let number = i + firstNumber
+                    Button { onTap(item) } label: {
+                        CarouselTileFrame(label: "\(number)", isVideo: isVideo(item), highlighted: target == item.id) { tile(item) }
+                    }
+                    .buttonStyle(.plain)
+                    .overlay(alignment: .topTrailing) {
+                        Button { onRemove(item) } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .black.opacity(0.6))
+                                .font(.title3)
+                        }
+                        .padding(2)
+                        .accessibilityLabel("Remove item \(number)")
+                    }
+                    .draggable(item.id.uuidString) {
+                        CarouselTileFrame(label: "\(number)", isVideo: isVideo(item)) { tile(item) }
+                    }
+                    .dropDestination(for: String.self) { ids, _ in
+                        defer { target = nil }
+                        guard let s = ids.first, let from = items.firstIndex(where: { $0.id.uuidString == s }),
+                              let to = items.firstIndex(where: { $0.id == item.id }), from != to else { return false }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            items.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+                        }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        return true
+                    } isTargeted: { on in
+                        if on { target = item.id } else if target == item.id { target = nil }
+                    }
+                    .contextMenu {
+                        Button { onTap(item) } label: { Label("Edit", systemImage: "slider.horizontal.3") }
+                        if i > 0 {
+                            Button { withAnimation { items.swapAt(i, i - 1) } } label: { Label("Move earlier", systemImage: "arrow.left") }
+                        }
+                        if i < items.count - 1 {
+                            Button { withAnimation { items.swapAt(i, i + 1) } } label: { Label("Move later", systemImage: "arrow.right") }
+                        }
+                        Button(role: .destructive) { onRemove(item) } label: {
+                            MenuLabel(title: "Remove", icon: "trash", color: .systemRed)
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+/// One tile: the picture at the carousel's 4:5 shape, with its number.
+struct CarouselTileFrame<Content: View>: View {
+    let label: String
+    var isVideo = false
+    var highlighted = false
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .frame(width: 72, height: 90)
+            .background(Color.secondary.opacity(0.15))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8).stroke(Theme.accent, lineWidth: highlighted ? 2 : 0)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Text(label).font(.caption2.weight(.bold)).foregroundStyle(.white)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .padding(3)
+            }
+            .overlay(alignment: .bottomLeading) {
+                if isVideo {
+                    Image(systemName: "video.fill").font(.caption2).foregroundStyle(.white)
+                        .padding(4).shadow(radius: 2)
+                }
+            }
+    }
+}
+
+/// The picture for a carousel item's tile.
+struct ExtraThumb: View {
+    let item: ExtraMedia
+    var body: some View {
+        if let thumb = item.thumbnail {
+            Image(uiImage: thumb).resizable().scaledToFill()
+        } else {
+            Image(systemName: item.isVideo ? "video" : "photo").foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Carousel for a clip (the clip comes first)
+
+/// The carousel part of the clip editor: the clip, then any photos and videos after it.
 struct CarouselEditor: View {
     @Binding var items: [ExtraMedia]
+    /// The clip, for its tile and its 4:5 framing.
+    var clip: Binding<ClipSuggestion>? = nil
+    var analysis: VideoAnalysis? = nil
+
     @State private var picks: [PhotosPickerItem] = []
     @State private var loading = false
     @State private var error: String?
+    @State private var editing: UUID?
+    @State private var editingClip = false
+    @State private var clipThumb: UIImage?
 
     private let maxExtras = 9  // Instagram allows 10 items, and the clip is the first
 
@@ -253,7 +493,7 @@ struct CarouselEditor: View {
                 Text("Carousel").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
                 PhotosPicker(selection: $picks, maxSelectionCount: max(1, maxExtras - items.count),
-                             matching: .any(of: [.images, .videos])) {
+                             matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
                     Label(items.isEmpty ? "Add photos or videos" : "Add more", systemImage: "plus")
                 }
                 .font(.footnote)
@@ -261,46 +501,15 @@ struct CarouselEditor: View {
             }
             if loading { ProgressView().frame(maxWidth: .infinity) }
             if !items.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        tile(label: "Clip") {
-                            Image(systemName: "film").font(.title2).foregroundStyle(.secondary)
-                        }
-                        ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                            tile(label: "\(i + 2)") {
-                                if let thumb = item.thumbnail {
-                                    Image(uiImage: thumb).resizable().scaledToFill()
-                                } else {
-                                    Image(systemName: item.isVideo ? "video" : "photo").foregroundStyle(.secondary)
-                                }
-                            }
-                            .overlay(alignment: .topTrailing) {
-                                Button {
-                                    item.delete()
-                                    items.removeAll { $0.id == item.id }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .symbolRenderingMode(.palette)
-                                        .foregroundStyle(.white, .black.opacity(0.6))
-                                        .font(.title3)
-                                }
-                                .padding(2)
-                                .accessibilityLabel("Remove item \(i + 2)")
-                            }
-                            .overlay(alignment: .bottomLeading) {
-                                if item.isVideo {
-                                    Image(systemName: "video.fill").font(.caption2).foregroundStyle(.white)
-                                        .padding(4)
-                                }
-                            }
-                        }
-                    }
-                }
+                CarouselStrip(items: $items, firstNumber: 2, fixedFirst: AnyView(clipTile),
+                              tile: { ExtraThumb(item: $0) }, isVideo: \.isVideo,
+                              onTap: { editing = $0.id },
+                              onRemove: { item in item.delete(); items.removeAll { $0.id == item.id } })
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             Text(items.isEmpty
                  ? "Add photos or videos after the clip to post a carousel on Instagram."
-                 : "Posts on Instagram as a carousel of \(items.count + 1): the clip first, then these. Instagram shows every item at the shape of the first. YouTube gets just the clip.")
+                 : "Posts on Instagram as a carousel of \(items.count + 1) at 4:5. Tap an item to frame it (and trim videos), drag to reorder. YouTube gets the clip at full height.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onChange(of: picks) { _, new in
@@ -316,18 +525,576 @@ struct CarouselEditor: View {
                 }
             }
         }
+        .sheet(item: Binding(get: { editing.map(EditingID.init) }, set: { editing = $0?.id })) { e in
+            if let i = items.firstIndex(where: { $0.id == e.id }) {
+                ExtraItemEditor(item: $items[i], number: i + 2)
+            }
+        }
+        .sheet(isPresented: $editingClip, onDismiss: { Task { await makeClipThumb() } }) {
+            if let clip, let analysis {
+                ClipCarouselFramer(clip: clip, analysis: analysis)
+            }
+        }
+        .task(id: items.isEmpty) { if !items.isEmpty { await makeClipThumb() } }
     }
 
-    private func tile<C: View>(label: String, @ViewBuilder content: () -> C) -> some View {
-        content()
-            .frame(width: 64, height: 86)
-            .background(Color.secondary.opacity(0.15))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(alignment: .bottomTrailing) {
-                Text(label).font(.caption2.weight(.bold)).foregroundStyle(.white)
-                    .padding(.horizontal, 4).padding(.vertical, 1)
-                    .background(.black.opacity(0.55), in: Capsule())
-                    .padding(3)
+    private var clipTile: some View {
+        Button { editingClip = clip != nil && analysis != nil } label: {
+            CarouselTileFrame(label: "1", isVideo: true) {
+                if let clipThumb {
+                    Image(uiImage: clipThumb).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "film").font(.title2).foregroundStyle(.secondary)
+                }
             }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Item 1, the clip. Frame it for the carousel.")
+    }
+
+    /// The clip's first frame, framed for the carousel.
+    private func makeClipThumb() async {
+        guard let clip = clip?.wrappedValue, let analysis else { return }
+        let gen = AVAssetImageGenerator(asset: AVURLAsset(url: analysis.url))
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 900, height: 900)
+        guard let cg = try? await gen.image(at: CMTime(seconds: clip.start + 0.5, preferredTimescale: 600)).image else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("clipthumb-\(clip.id.uuidString).jpg")
+        ExtraMedia.writeFramedThumb(UIImage(cgImage: cg), framing: clip.carouselFramingValue(source: analysis.sourceSize),
+                                    source: analysis.sourceSize, to: url)
+        clipThumb = UIImage(contentsOfFile: url.path)
+    }
+}
+
+/// Wraps an id for `.sheet(item:)`.
+struct EditingID: Identifiable { let id: UUID }
+
+// MARK: - Editing one item
+
+/// Edit one carousel photo or video: framing (pinch and drag), and for videos the part to use
+/// and on-screen text. What you see is what posts.
+struct ExtraItemEditor: View {
+    @Binding var item: ExtraMedia
+    let number: Int
+    @State private var image: UIImage?
+    @State private var ready = false
+
+    var body: some View {
+        Group {
+            if ready {
+                CarouselItemEditor(
+                    title: "Item \(number)",
+                    videoURL: item.isVideo ? item.url : nil,
+                    image: image,
+                    sourceSize: item.sourceSize,
+                    duration: item.duration ?? 0,
+                    framing: Binding(get: { item.framingValue }, set: { item.framing = $0 }),
+                    start: Binding(get: { item.startValue }, set: { item.start = $0 }),
+                    end: Binding(get: { item.endValue }, set: { item.end = $0 }),
+                    text: Binding(get: { item.textValue }, set: { item.text = $0.isEmpty ? nil : $0 }),
+                    textColor: Binding(get: { item.textColorChoice }, set: { item.textColor = $0.rawValue }),
+                    textSeconds: Binding(get: { item.textSeconds }, set: { item.textSeconds = $0 }),
+                    textTop: Binding(get: { item.textTopValue }, set: { item.textTop = $0 }),
+                    canTrim: item.isVideo, canEditText: item.isVideo,
+                    onDone: { item.writeThumbnail(image: image) })
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task {
+            if item.width == nil || (item.isVideo && item.duration == nil) {
+                var copy = item
+                await copy.readInfo()
+                item = copy
+            }
+            if !item.isVideo { image = UIImage(contentsOfFile: item.url.path) }
+            ready = true
+        }
+    }
+}
+
+/// The clip as the carousel's first item: only its framing in the 4:5 frame (trim and text are the clip's).
+struct ClipCarouselFramer: View {
+    @Binding var clip: ClipSuggestion
+    let analysis: VideoAnalysis
+
+    var body: some View {
+        CarouselItemEditor(
+            title: "Item 1 · the clip",
+            videoURL: analysis.url, image: nil, sourceSize: analysis.sourceSize, duration: analysis.duration,
+            framing: Binding(get: { clip.carouselFramingValue(source: analysis.sourceSize) }, set: { clip.carouselFraming = $0 }),
+            start: .constant(clip.start), end: .constant(clip.end),
+            text: .constant(clip.onScreenText), textColor: .constant(clip.textColorChoice),
+            textSeconds: .constant(clip.textSeconds),
+            textTop: Binding(get: { clip.carouselTextTop }, set: { clip.carouselTextTopSet = $0 }),
+            canTrim: false, canEditText: false,
+            note: "This is how the clip looks in the carousel. Its trim and text are set in the clip editor; YouTube gets it at full height.")
+    }
+}
+
+/// The editor itself, shared by carousel photos, videos and the clip.
+struct CarouselItemEditor: View {
+    let title: String
+    let videoURL: URL?
+    let image: UIImage?
+    let sourceSize: CGSize
+    let duration: Double
+    @Binding var framing: Framing
+    @Binding var start: Double
+    @Binding var end: Double
+    @Binding var text: String
+    @Binding var textColor: TextColorChoice
+    @Binding var textSeconds: Double?
+    @Binding var textTop: Double
+    var canTrim = true
+    var canEditText = true
+    var note: String? = nil
+    var onDone: () -> Void = {}
+
+    @StateObject private var looper = LoopingPlayer()
+    @Environment(\.dismiss) private var dismiss
+    private let canvas = Framing.carousel
+
+    private var isVideo: Bool { videoURL != nil }
+    private var textLength: Double {
+        let s = textSeconds ?? TextDefaults.seconds
+        return s <= 0 ? end - start : min(s, end - start)
+    }
+    private var showsTextNow: Bool {
+        guard isVideo else { return true }
+        let t = looper.currentTime - start
+        return t >= 0.3 && t <= textLength
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    FramedPreview(player: looper.player, source: sourceSize, framing: $framing,
+                                  text: isVideo ? text : "", textColor: textColor.uiColor, showText: showsTextNow,
+                                  textTop: isVideo ? $textTop : nil, canvas: canvas, image: image,
+                                  onTap: { if isVideo { looper.togglePlay() } })
+                        .frame(maxHeight: 440)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                    framingButtons
+
+                    if isVideo && canTrim && duration > 1 {
+                        trimControls
+                    }
+                    if isVideo && canEditText {
+                        textControls
+                    }
+                    if let note {
+                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding()
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { looper.pause(); onDone(); dismiss() }
+                }
+            }
+        }
+        .onAppear { if let videoURL { looper.load(url: videoURL, start: start, end: end) } }
+        .onDisappear { looper.pause(); onDone() }
+        .onChange(of: start) { _, _ in looper.setRange(start: start, end: end) }
+        .onChange(of: end) { _, _ in looper.setRange(start: start, end: end) }
+    }
+
+    private var framingButtons: some View {
+        let fill = Framing.fillZoom(sourceSize, in: canvas)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button("Fill frame") { framing = Framing(zoom: fill) }
+                    .buttonStyle(.bordered)
+                    .tint(abs(framing.zoom - fill) < 0.01 && framing.offsetX == 0 && framing.offsetY == 0 ? Theme.accent : .secondary)
+                Button("Whole picture") { framing = Framing(zoom: 1) }
+                    .buttonStyle(.bordered)
+                    .tint(framing.zoom <= 1.001 ? Theme.accent : .secondary)
+                Spacer()
+            }
+            .controlSize(.small)
+            Text(framing.hasBars(sourceSize, in: canvas)
+                 ? "Black shows around the picture. Pinch to zoom in, or tap Fill frame."
+                 : "Pinch to zoom, drag to move\(isVideo ? ", tap to pause" : ""). It posts exactly like this, at 4:5.")
+                .font(.caption)
+                .foregroundStyle(framing.hasBars(sourceSize, in: canvas) ? .orange : .secondary)
+        }
+    }
+
+    private var trimControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Part to use").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(timecode(start, tenths: true)) – \(timecode(end, tenths: true)) · \(String(format: "%.1f s", end - start))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            HStack {
+                Text("Start").font(.caption).frame(width: 36, alignment: .leading)
+                Slider(value: Binding(get: { start }, set: { start = min($0, end - 1) }), in: 0...max(1, duration))
+            }
+            HStack {
+                Text("End").font(.caption).frame(width: 36, alignment: .leading)
+                Slider(value: Binding(get: { end }, set: { end = max($0, start + 1) }), in: 0...max(1, duration))
+            }
+            if end - start > 60 {
+                Text("Instagram carousel videos can be up to 60 seconds. Trim it to fit.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var textControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("On-screen text").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                TextColorMenu(color: textColor) { textColor = $0 }.equatable()
+            }
+            TextField("Leave empty for no text", text: $text)
+                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 4) {
+                Text((textSeconds ?? TextDefaults.seconds) == 0 ? "Shows for" : "Shows for the first")
+                TextSecondsMenu(seconds: textSeconds) { textSeconds = $0 }.equatable()
+                Text(".")
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            if !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text("To move it, hold the text in the preview and drag it up or down.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+
+// MARK: - A post's carousel (Edit Post)
+
+/// One item of a scheduled post while you edit it: already on the server, or newly added here
+/// (or downloaded to edit it), with its own framing at 4:5.
+struct PostEntry: Identifiable, Hashable {
+    var id = UUID()
+    var remote: MediaRef?
+    var local: ExtraMedia?
+    /// It was the post's first item (the clip), so the post still knows how to re-edit it.
+    var wasFirst = false
+    var isVideo: Bool { local?.isVideo ?? remote?.isVideo ?? false }
+    /// What's in this slot, to tell whether anything changed.
+    var signature: String { local.map { "new:\($0.id)" } ?? remote?.key ?? "" }
+}
+
+/// Edit Post's photos and videos: add, remove, reorder, and tap one to frame it (and trim videos).
+/// Nothing changes on the post until you tap Save.
+struct PostCarouselSection: View {
+    @Binding var entries: [PostEntry]
+    let post: Post
+    var disabled = false
+    @EnvironmentObject var posts: PostsStore
+
+    @State private var thumbs: [UUID: UIImage] = [:]
+    @State private var picks: [PhotosPickerItem] = []
+    @State private var loading: String?
+    @State private var error: String?
+    @State private var editing: UUID?
+
+    var body: some View {
+        Section {
+            CarouselStrip(items: $entries, tile: { entry in thumb(entry) }, isVideo: { $0.isVideo },
+                          onTap: { open($0) },
+                          onRemove: { e in
+                              e.local?.delete()
+                              entries.removeAll { $0.id == e.id }
+                          })
+            .disabled(disabled || loading != nil)
+            HStack {
+                if let loading {
+                    ProgressView().controlSize(.small)
+                    Text(loading).font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer()
+                PhotosPicker(selection: $picks, maxSelectionCount: max(1, 10 - entries.count),
+                             matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
+                    Label(entries.count > 1 ? "Add more" : "Add to make a carousel", systemImage: "plus")
+                }
+                .font(.footnote)
+                .disabled(disabled || entries.count >= 10 || loading != nil)
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+        } header: {
+            Text(entries.count > 1 ? "Carousel · \(entries.count) items" : "Photos and videos")
+        } footer: {
+            Text(entries.count > 1
+                 ? "Posts at 4:5. Tap an item to frame it (and trim videos), drag one onto another to reorder. Anything that isn't 4:5 yet is made 4:5 when you save. YouTube gets the first video at full height."
+                 : "Add photos or videos to turn this into a carousel.")
+        }
+        .onChange(of: picks) { _, new in
+            guard !new.isEmpty else { return }
+            Task {
+                loading = "Adding…"
+                error = nil
+                defer { loading = nil; picks = [] }
+                do {
+                    let added = try await ExtraMedia.load(new, limit: 10 - entries.count)
+                    entries += added.map { PostEntry(local: $0) }
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+        .task(id: post.media.map(\.key)) { await loadThumbs() }
+        .sheet(item: Binding(get: { editing.map(EditingID.init) }, set: { editing = $0?.id })) { e in
+            if let i = entries.firstIndex(where: { $0.id == e.id }), entries[i].local != nil {
+                ExtraItemEditor(item: Binding(get: { entries[i].local! }, set: { entries[i].local = $0 }), number: i + 1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func thumb(_ e: PostEntry) -> some View {
+        if let local = e.local {
+            ExtraThumb(item: local)
+        } else if let image = thumbs[e.id] {
+            Image(uiImage: image).resizable().scaledToFill()
+        } else {
+            Image(systemName: e.isVideo ? "video" : "photo").foregroundStyle(.secondary)
+        }
+    }
+
+    /// An item already on the server is downloaded first, so it can be framed.
+    private func open(_ e: PostEntry) {
+        if e.local != nil { editing = e.id; return }
+        // The clip: edit from its full-height copy (kept for YouTube) so nothing is lost.
+        guard let m = (e.wasFirst ? post.youtubeMedia : nil) ?? e.remote else { return }
+        Task {
+            loading = "Getting it ready to edit…"
+            error = nil
+            defer { loading = nil }
+            do {
+                let file = try await PostFiles.download(m, posts: posts)
+                let item: ExtraMedia?
+                if m.isVideo {
+                    item = try await ExtraMedia.video(at: file, moving: true)
+                } else {
+                    item = (try? Data(contentsOf: file)).flatMap(ExtraMedia.photo(data:))
+                    try? FileManager.default.removeItem(at: file)
+                }
+                guard let item, let i = entries.firstIndex(where: { $0.id == e.id }) else { return }
+                entries[i].local = item
+                editing = e.id
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func loadThumbs() async {
+        for e in entries where e.local == nil && thumbs[e.id] == nil {
+            guard let m = e.remote, let url = try? await posts.previewURL(for: m) else { continue }
+            if m.isVideo {
+                let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                gen.appliesPreferredTrackTransform = true
+                gen.maximumSize = CGSize(width: 300, height: 300)
+                if let cg = try? await gen.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image {
+                    thumbs[e.id] = UIImage(cgImage: cg)
+                }
+            } else if let r = try? await URLSession.shared.data(from: url), let image = UIImage(data: r.0) {
+                thumbs[e.id] = image.preparingThumbnail(of: CGSize(width: 240, height: 240 * image.size.height / max(1, image.size.width))) ?? image
+            }
+        }
+    }
+}
+
+enum PostCarouselSave {
+    /// Saves Edit Post's photos and videos: makes and uploads new or re-framed items, makes anything
+    /// that isn't 4:5 yet into 4:5 when it's a carousel, keeps a tall copy of the first video for YouTube,
+    /// and puts it all on the post in the new order.
+    @MainActor
+    static func run(_ entries: [PostEntry], post: Post, posts: PostsStore, report: @escaping JobCenter.Report) async throws {
+        let carousel = entries.count > 1
+        var media: [(key: String, type: String)] = []
+        // The tall clip for YouTube stays only while the clip is still in the post, unchanged.
+        var youtube: (key: String, type: String)? = entries.contains(where: { $0.wasFirst && $0.local == nil })
+            ? post.youtubeMedia.map { (key: $0.key, type: "youtube") } : nil
+        for (i, e) in entries.enumerated() {
+            let label = "item \(i + 1) of \(entries.count)"
+            var item = e.local
+            if item == nil, let m = e.remote {
+                var keepAsIs = true
+                if carousel { keepAsIs = await isCarouselShape(m, posts: posts) }
+                if keepAsIs {
+                    media.append((key: m.key, type: m.type))
+                    continue
+                }
+                // Not 4:5 yet: download it and make it 4:5 (filling the frame, centered).
+                report("Getting \(label)…", nil)
+                let file = try await PostFiles.download(m, posts: posts)
+                if m.isVideo {
+                    item = try await ExtraMedia.video(at: file, moving: true)
+                    // A tall first video stays as is for YouTube.
+                    if youtube == nil { youtube = (key: m.key, type: "youtube") }
+                } else {
+                    item = (try? Data(contentsOf: file)).flatMap(ExtraMedia.photo(data:))
+                }
+            }
+            guard let item else { continue }
+            if carousel {
+                // Made at 4:5.
+                let up = try await ExtraMedia.upload([item], first: i + 1, total: entries.count) { step, p in report(step, p) }
+                media += up
+                // A new first video: its tall version goes to YouTube.
+                if youtube == nil, item.isVideo, !media.contains(where: { $0.type == "video" && $0.key != up.first?.key }) {
+                    report("Making the YouTube version…", 0)
+                    let tall = try await ClipRenderer.render(
+                        source: item.url, start: item.startValue, end: item.endValue, text: item.textValue, framing: nil,
+                        textSeconds: item.textDuration, textColor: item.textColorChoice.uiColor,
+                        textTop: item.textTopValue * Double(Framing.canvas.height / Framing.carousel.height),
+                        fades: item.isTrimmed) { p in report("Making the YouTube version…", p) }
+                    let t = try await APIClient.shared.upload(file: tall, contentType: "video/mp4")
+                    youtube = (key: t.key, type: "youtube")
+                    try? FileManager.default.removeItem(at: tall)
+                }
+            } else {
+                // A single item: a vertical Reel (or a photo) instead.
+                report("Preparing \(label)…", 0)
+                let file: URL, type: String
+                if item.isVideo {
+                    file = try await ClipRenderer.render(
+                        source: item.url, start: item.startValue, end: item.endValue, text: item.textValue, framing: nil,
+                        textSeconds: item.textDuration, textColor: item.textColorChoice.uiColor,
+                        textTop: item.textTopValue * Double(Framing.canvas.height / Framing.carousel.height),
+                        fades: item.isTrimmed) { p in report("Preparing \(label)…", p) }
+                    type = "video/mp4"
+                } else {
+                    let made = try await item.render { _ in }
+                    file = made.file; type = made.contentType
+                }
+                report("Uploading \(label)…", nil)
+                media.append(try await APIClient.shared.upload(file: file, contentType: type))
+                try? FileManager.default.removeItem(at: file)
+            }
+            item.delete()
+        }
+        // Back to one video that used to be a carousel's clip: post its tall version as the Reel.
+        if !carousel, let only = entries.first, only.wasFirst, only.local == nil, let tall = post.youtubeMedia {
+            media = [(key: tall.key, type: "video")]
+        }
+        // The first item moved or changed: the post no longer knows how to re-edit it as a clip.
+        let keepsPlan = entries.first?.wasFirst == true && entries.first?.local == nil
+        report("Saving…", nil)
+        try await posts.setMedia(post, media: media, youtube: carousel ? youtube : nil, keepsPlan: keepsPlan)
+    }
+
+    /// True when a file on the server is already about 4:5 (or between 4:5 and 1.91:1 for a photo).
+    private static func isCarouselShape(_ m: MediaRef, posts: PostsStore) async -> Bool {
+        guard let url = try? await posts.previewURL(for: m) else { return false }
+        var size: CGSize?
+        if m.isVideo {
+            let asset = AVURLAsset(url: url)
+            if let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let n = try? await track.load(.naturalSize), let t = try? await track.load(.preferredTransform) {
+                let r = CGRect(origin: .zero, size: n).applying(t)
+                size = CGSize(width: abs(r.width), height: abs(r.height))
+            }
+        } else if let r = try? await URLSession.shared.data(from: url), let image = UIImage(data: r.0) {
+            size = image.size
+        }
+        guard let size, size.height > 0 else { return false }
+        return abs(size.width / size.height - 0.8) < 0.02
+    }
+}
+
+
+// MARK: - Cover frame
+
+/// Pick the frame Instagram shows as a Reel's cover (on your profile grid and in Reels).
+struct CoverPicker: View {
+    /// Where to get the video: a file here, or a link to the scheduled one.
+    let load: () async throws -> URL
+    /// The part of the video that's posted (a clip's trim), in seconds.
+    var start: Double = 0
+    var end: Double? = nil
+    /// How the video sits in the vertical frame, to show the cover as it will look.
+    var framing: Framing? = nil
+    /// Seconds into the posted video (nil = Instagram picks).
+    @Binding var seconds: Double?
+
+    @State private var url: URL?
+    @State private var duration: Double = 0
+    @State private var source: CGSize = .zero
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    private var length: Double { max(0.1, (end ?? duration) - start) }
+
+    var body: some View {
+        Section {
+            HStack(alignment: .top, spacing: 14) {
+                ZStack {
+                    Color.black
+                    if let image {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    } else if !failed {
+                        ProgressView()
+                    }
+                }
+                .frame(width: 72, height: 128)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(seconds == nil ? "Instagram picks" : "At \(timecode(seconds ?? 0, tenths: true))")
+                        .font(.subheadline.weight(.semibold))
+                    Slider(value: Binding(get: { min(seconds ?? 0, length) }, set: { seconds = $0 }), in: 0...length)
+                        .disabled(url == nil)
+                    Button("Let Instagram choose") { seconds = nil }
+                        .font(.footnote)
+                        .disabled(seconds == nil)
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text("Cover")
+        } footer: {
+            Text("The frame Instagram shows on your profile grid and in Reels. YouTube picks its own cover for Shorts; you can change it in the YouTube app.")
+        }
+        .task {
+            guard url == nil else { return }
+            do {
+                let u = try await load()
+                let asset = AVURLAsset(url: u)
+                duration = (try? await asset.load(.duration).seconds) ?? 0
+                if let track = try? await asset.loadTracks(withMediaType: .video).first,
+                   let n = try? await track.load(.naturalSize), let t = try? await track.load(.preferredTransform) {
+                    let r = CGRect(origin: .zero, size: n).applying(t)
+                    source = CGSize(width: abs(r.width), height: abs(r.height))
+                }
+                url = u
+            } catch {
+                failed = true
+            }
+        }
+        .task(id: "\(url?.absoluteString ?? "")|\(Int(((seconds ?? 0) * 10).rounded()))") {
+            guard let url else { return }
+            try? await Task.sleep(for: .milliseconds(120))  // wait for the slider to settle
+            guard !Task.isCancelled else { return }
+            let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 640, height: 640)
+            gen.requestedTimeToleranceBefore = .zero
+            gen.requestedTimeToleranceAfter = .zero
+            let at = start + (seconds ?? 0)
+            guard let cg = try? await gen.image(at: CMTime(seconds: at, preferredTimescale: 600)).image else { return }
+            let picture = UIImage(cgImage: cg)
+            if let framing, source.width > 0 {
+                image = ExtraMedia.framed(picture, framing: framing, source: source, canvas: Framing.canvas, width: 180)
+            } else {
+                image = picture
+            }
+        }
     }
 }

@@ -207,7 +207,8 @@ struct ClipEditorView: View {
 
                 if onSaveToPost == nil {
                     CarouselEditor(items: Binding(get: { clip.carousel },
-                                                  set: { clip.extras = $0.isEmpty ? nil : $0 }))
+                                                  set: { clip.extras = $0.isEmpty ? nil : $0 }),
+                                   clip: $clip, analysis: analysis)
                 } else {
                     Text("The caption, hashtags and titles are on the post's page.")
                         .font(.caption).foregroundStyle(.secondary)

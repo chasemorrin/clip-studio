@@ -35,6 +35,10 @@ struct FramedPreview: View {
     let showText: Bool
     /// Where the text sits (output pixels from the top). When set, hold the text and drag to move it.
     var textTop: Binding<Double>? = nil
+    /// The output frame: vertical (Reels) or 4:5 (carousel).
+    var canvas: CGSize = Framing.canvas
+    /// A photo to frame instead of the video.
+    var image: UIImage? = nil
     var onTap: () -> Void = {}
 
     @State private var pinchBase: Framing?
@@ -49,22 +53,28 @@ struct FramedPreview: View {
 
     var body: some View {
         GeometryReader { geo in
-            let k = geo.size.width / Framing.canvas.width   // screen points per output pixel
-            let placed = framing.placedRect(for: source)
+            let k = geo.size.width / canvas.width   // screen points per output pixel
+            let placed = framing.placedRect(for: source, in: canvas)
             ZStack {
                 Color.black
-                PlayerLayerView(player: player)
-                    .frame(width: placed.width * k, height: placed.height * k)
-                    .position(x: placed.midX * k, y: placed.midY * k)
-                    .allowsHitTesting(false)
+                Group {
+                    if let image {
+                        Image(uiImage: image).resizable()
+                    } else {
+                        PlayerLayerView(player: player)
+                    }
+                }
+                .frame(width: placed.width * k, height: placed.height * k)
+                .position(x: placed.midX * k, y: placed.midY * k)
+                .allowsHitTesting(false)
                 // The same text image the export uses, scaled down.
                 if showText || movingText, let image = ClipRenderer.textImage(text, color: textColor) {
                     // The soft band behind the text, across the whole width, like the export.
                     let band = ClipRenderer.bandHeight(for: image.size.height)
                     LinearGradient(stops: ClipRenderer.bandStops.map { Gradient.Stop(color: Color(ClipRenderer.bandColor(for: textColor)).opacity($0.alpha), location: $0.location) },
                                    startPoint: .top, endPoint: .bottom)
-                        .frame(width: Framing.canvas.width * k, height: band * k)
-                        .position(x: Framing.canvas.width / 2 * k,
+                        .frame(width: canvas.width * k, height: band * k)
+                        .position(x: canvas.width / 2 * k,
                                   y: (CGFloat(top) - ClipRenderer.textPad + image.size.height / 2) * k)
                         .allowsHitTesting(false)
                         .transition(.opacity)
@@ -79,7 +89,7 @@ struct FramedPreview: View {
                         }
                         .contentShape(Rectangle())
                         .gesture(moveText(imageHeight: image.size.height, k: k), including: textTop == nil ? .none : .all)
-                        .position(x: Framing.canvas.width / 2 * k,
+                        .position(x: canvas.width / 2 * k,
                                   y: (CGFloat(top) - ClipRenderer.textPad + image.size.height / 2) * k)
                         .transition(.opacity)
                         .animation(.easeOut(duration: 0.15), value: movingText)
@@ -96,7 +106,7 @@ struct FramedPreview: View {
                             if pinchBase == nil { pinchBase = framing }
                             var f = base
                             f.zoom = base.zoom * Double(g.magnification)
-                            framing = f.clamped(for: source)
+                            framing = f.clamped(for: source, in: canvas)
                         }
                         .onEnded { _ in pinchBase = nil },
                     DragGesture(minimumDistance: 4)
@@ -106,7 +116,7 @@ struct FramedPreview: View {
                             var f = base
                             f.offsetX = base.offsetX + Double(g.translation.width / k)
                             f.offsetY = base.offsetY + Double(g.translation.height / k)
-                            framing = f.clamped(for: source)
+                            framing = f.clamped(for: source, in: canvas)
                         }
                         .onEnded { _ in dragBase = nil }
                 )
@@ -114,7 +124,7 @@ struct FramedPreview: View {
             .onTapGesture(perform: onTap)
             .animation(.easeInOut(duration: 0.25), value: showText)
         }
-        .aspectRatio(9 / 16, contentMode: .fit)
+        .aspectRatio(canvas.width / canvas.height, contentMode: .fit)
     }
 
     /// Hold the text, then drag it up or down.
@@ -131,7 +141,7 @@ struct FramedPreview: View {
                 guard case .second(true, let drag?) = value else { return }
                 let base = textBase ?? top
                 if textBase == nil { textBase = base }
-                let lowest = Double(Framing.canvas.height - imageHeight + ClipRenderer.textPad - 40)
+                let lowest = Double(canvas.height - imageHeight + ClipRenderer.textPad - 40)
                 let highest = Double(ClipRenderer.textPad + 40)
                 var t = Transaction()
                 t.disablesAnimations = true

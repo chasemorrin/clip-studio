@@ -71,7 +71,8 @@ async function dataset(env: Env, uid: string, timeZone: string) {
       text_seconds: plan?.textSeconds ?? null,
       text_color: plan?.textColor ?? null,
       text_position: plan?.textTop != null ? (plan.textTop < 700 ? "top" : plan.textTop < 1300 ? "middle" : "bottom") : null,
-      carousel_items: Array.isArray(media) && media.length > 1 ? media.length : null,
+      carousel_items: Array.isArray(media) && media.filter((m: any) => m.type !== "youtube").length > 1
+        ? media.filter((m: any) => m.type !== "youtube").length : null,
       caption: (it.caption || "").slice(0, 400),
       youtube_title: it.yt_title,
       followers_gained_next_2_days: posted ? followersAfter(posted) : null,
