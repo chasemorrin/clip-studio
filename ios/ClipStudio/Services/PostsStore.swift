@@ -232,6 +232,10 @@ final class PostsStore: ObservableObject {
             let r = try await APIClient.shared.request("GET", "v1/items")
             posts = (r["items"] as? [[String: Any]] ?? []).compactMap(Post.init)
             error = nil
+            if !posts.isEmpty {
+                let keys = posts.flatMap { $0.media.map(\.key) + ($0.youtubeMedia.map { [$0.key] } ?? []) }
+                CarouselOriginals.prune(keeping: Set(keys))
+            }
             updateWidget()
         } catch {
             self.error = error.localizedDescription
@@ -320,7 +324,16 @@ final class PostsStore: ObservableObject {
         if !keepsPlan { body["plan"] = NSNull() }
         let format = media.count > 1 ? "carousel" : (media.first?.type == "video" ? "reel" : "photo")
         body["format"] = format
-        try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: body)
+        let r = try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: body)
+        // An older server turns the YouTube copy into another carousel item: say so instead of posting it twice.
+        if media.count > 1, youtube != nil,
+           let saved = (r["item"] as? [String: Any])?["media"] as? [[String: Any]],
+           !saved.contains(where: { $0["type"] as? String == "youtube" }) {
+            items.removeLast()
+            _ = try? await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: ["media": items])
+            await refresh()
+            throw APIError(code: "old_server", message: "The server needs updating for carousels. In the server folder, run: npx wrangler deploy")
+        }
         let kept = Set(items.compactMap { $0["key"] as? String })
         let before = post.media.map(\.key) + (post.youtubeMedia.map { [$0.key] } ?? [])
         for key in before where !kept.contains(key) {

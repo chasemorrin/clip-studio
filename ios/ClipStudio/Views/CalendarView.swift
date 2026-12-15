@@ -478,6 +478,13 @@ struct PostEditSheet: View {
             return
         }
         if entry.local != nil { editingItem = entry.id; return }
+        // Posted from this phone: start from the original, with its framing, trim and text.
+        if let key = entry.remote?.key, let original = CarouselOriginals.item(for: key),
+           let i = entries.firstIndex(where: { $0.id == entry.id }) {
+            entries[i].local = original
+            editingItem = entry.id
+            return
+        }
         // The clip without its plan: edit from its full-height copy (kept for YouTube) so nothing is lost.
         guard let m = (entry.wasFirst ? current.youtubeMedia : nil) ?? entry.remote else { return }
         Task {
@@ -948,6 +955,24 @@ struct PostMediaPreview: View {
     }
 }
 
+/// Finds a clip's original video on this phone: in Photos, or its copy in Your footage.
+enum ClipSource {
+    static func find(_ plan: ClipPlan) async -> (url: URL, assetID: String?, projectID: UUID?)? {
+        // 1. The original in Photos.
+        if !plan.assetId.isEmpty, let found = try? await SourceVideo.load(assetId: plan.assetId) {
+            return (found, plan.assetId, nil)
+        }
+        // 2. Its copy in Your footage (videos shared from Photos).
+        if let id = plan.projectId.flatMap(UUID.init(uuidString:)), let project = ProjectStore.shared.project(id: id) {
+            if let copy = ProjectStore.shared.videoFile(for: project) { return (copy, nil, id) }
+            if !project.assetID.isEmpty, let found = try? await SourceVideo.load(assetId: project.assetID) {
+                return (found, project.assetID, id)
+            }
+        }
+        return nil
+    }
+}
+
 /// Reopens a scheduled video in the editor: from its original video in Photos when the app knows it
 /// (trim, text and framing come back as you left them), otherwise from the scheduled video itself.
 struct ClipReeditView: View {
@@ -1017,23 +1042,10 @@ struct ClipReeditView: View {
                 var url: URL?
                 var assetID: String?
                 var projectID: UUID?
-                if let plan {
-                    // 1. The original in Photos.
-                    if !plan.assetId.isEmpty, let found = try? await SourceVideo.load(assetId: plan.assetId) {
-                        url = found
-                        assetID = plan.assetId
-                    }
-                    // 2. Its copy in Your footage (videos shared from Photos).
-                    if url == nil, let id = plan.projectId.flatMap(UUID.init(uuidString:)),
-                       let project = ProjectStore.shared.project(id: id) {
-                        if let copy = ProjectStore.shared.videoFile(for: project) {
-                            url = copy
-                        } else if !project.assetID.isEmpty, let found = try? await SourceVideo.load(assetId: project.assetID) {
-                            url = found
-                            assetID = project.assetID
-                        }
-                        if url != nil { projectID = id }
-                    }
+                if let plan, let found = await ClipSource.find(plan) {
+                    url = found.url
+                    assetID = found.assetID
+                    projectID = found.projectID
                 }
                 if url == nil {
                     // 3. Otherwise, the scheduled video itself.

@@ -303,7 +303,6 @@ struct ManualPostView: View {
                     memo.postID = try await posts.create(title: name, caption: fullCaption, format: "carousel",
                                                          media: (memo.extras ?? []) + memo.media, at: when, autoPost: ig,
                                                          youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription)
-                    for item in carousel { item.delete() }
                 }
                 return try await PostJobs.finish(memo.postID!, posts: posts, when: when, now: now, pushBack: pushBack, report: report)
             }

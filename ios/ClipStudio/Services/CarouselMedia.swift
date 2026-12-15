@@ -202,10 +202,59 @@ struct ExtraMedia: Codable, Hashable, Identifiable {
             status("Preparing \(label)…", 0)
             let made = try await item.render { p in Task { @MainActor in status("Preparing \(label)…", p) } }
             status("Uploading \(label)…", nil)
-            media.append(try await APIClient.shared.upload(file: made.file, contentType: made.contentType))
+            let up = try await APIClient.shared.upload(file: made.file, contentType: made.contentType)
+            media.append(up)
             try? FileManager.default.removeItem(at: made.file)
+            // Keep the original and its edits, so editing it again starts from the original (no quality lost).
+            CarouselOriginals.remember(up.key, item: item)
         }
         return media
+    }
+}
+
+/// The original photo or video behind each carousel file that was posted from this phone, with its
+/// framing, trim and text. Editing that item again starts from here instead of the finished file,
+/// so going back and forth never costs quality.
+enum CarouselOriginals {
+    private struct Entry: Codable { var item: ExtraMedia; var savedAt: Date }
+    private static var file: URL { ExtraMedia.folder.appendingPathComponent("originals.json") }
+
+    private static func load() -> [String: Entry] {
+        guard let data = try? Data(contentsOf: file) else { return [:] }
+        return (try? JSONDecoder().decode([String: Entry].self, from: data)) ?? [:]
+    }
+    private static func save(_ all: [String: Entry]) {
+        if let data = try? JSONEncoder().encode(all) { try? data.write(to: file, options: .atomic) }
+    }
+
+    static func remember(_ key: String, item: ExtraMedia) {
+        var all = load()
+        all[key] = Entry(item: item, savedAt: Date())
+        save(all)
+    }
+
+    /// The original for a posted file, if it's still on this phone (with a new id, so it can be edited on its own).
+    static func item(for key: String) -> ExtraMedia? {
+        guard var item = load()[key]?.item, FileManager.default.fileExists(atPath: item.url.path) else { return nil }
+        item.id = UUID()
+        return item
+    }
+
+    /// True when a file is the original behind a posted item (so it mustn't be deleted).
+    static func keeps(_ item: ExtraMedia) -> Bool {
+        load().values.contains { $0.item.fileName == item.fileName }
+    }
+
+    /// Forgets originals for files no post uses anymore (posted and removed, or deleted), after a few days.
+    static func prune(keeping keys: Set<String>) {
+        var all = load()
+        let old = Date().addingTimeInterval(-3 * 86400)
+        let gone = all.filter { !keys.contains($0.key) && $0.value.savedAt < old }
+        guard !gone.isEmpty else { return }
+        for key in gone.keys { all.removeValue(forKey: key) }
+        let stillUsed = Set(all.values.map(\.item.fileName))
+        for e in gone.values where !stillUsed.contains(e.item.fileName) { e.item.delete() }
+        save(all)
     }
 }
 
@@ -917,7 +966,7 @@ struct PostCarouselSection: View {
                                   tile: { entry in thumb(entry) }, isVideo: { $0.isVideo },
                                   onTap: { onOpen($0) },
                                   onRemove: { e in
-                                      e.local?.delete()
+                                      if let local = e.local, !CarouselOriginals.keeps(local) { local.delete() }
                                       entries.removeAll { $0.id == e.id }
                                   })
                     .disabled(disabled || loading != nil)
@@ -1016,6 +1065,14 @@ enum PostCarouselSave {
                     media.append((key: m.key, type: m.type))
                     continue
                 }
+                // The post's clip, with its original video on this phone: made at 4:5 straight from it.
+                if e.wasFirst, m.isVideo, let plan = post.plan, let made = try await clipAt45(plan: plan, report: report) {
+                    report("Uploading \(label)…", nil)
+                    media.append(try await APIClient.shared.upload(file: made, contentType: "video/mp4"))
+                    try? FileManager.default.removeItem(at: made)
+                    if youtube == nil { youtube = (key: m.key, type: "youtube") }
+                    continue
+                }
                 // Not 4:5 yet: download it and make it 4:5 (filling the frame, centered).
                 report("Getting \(label)…", nil)
                 let file = try await PostFiles.download(m, posts: posts)
@@ -1060,10 +1117,11 @@ enum PostCarouselSave {
                     file = made.file; type = made.contentType
                 }
                 report("Uploading \(label)…", nil)
-                media.append(try await APIClient.shared.upload(file: file, contentType: type))
+                let up = try await APIClient.shared.upload(file: file, contentType: type)
+                media.append(up)
                 try? FileManager.default.removeItem(at: file)
+                CarouselOriginals.remember(up.key, item: item)
             }
-            item.delete()
         }
         // Back to one video that used to be a carousel's clip: post its tall version as the Reel.
         if !carousel, let only = entries.first, only.wasFirst, only.local == nil, let tall = post.youtubeMedia {
@@ -1073,6 +1131,25 @@ enum PostCarouselSave {
         let keepsPlan = entries.first?.wasFirst == true && entries.first?.local == nil
         report("Saving…", nil)
         try await posts.setMedia(post, media: media, youtube: carousel ? youtube : nil, keepsPlan: keepsPlan)
+    }
+
+    /// The post's clip at 4:5, made from its original video (in Photos or Your footage), or nil if it isn't on this phone.
+    @MainActor
+    private static func clipAt45(plan: ClipPlan, report: @escaping JobCenter.Report) async throws -> URL? {
+        guard let found = await ClipSource.find(plan) else { return nil }
+        let asset = AVURLAsset(url: found.url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let n = try? await track.load(.naturalSize), let t = try? await track.load(.preferredTransform) else { return nil }
+        let r = CGRect(origin: .zero, size: n).applying(t)
+        let source = CGSize(width: abs(r.width), height: abs(r.height))
+        let clip = plan.suggestion
+        report("Making the clip at 4:5…", 0)
+        return try await ClipRenderer.render(source: found.url, start: clip.start, end: clip.end, text: clip.onScreenText,
+                                             framing: clip.carouselFramingValue(source: source),
+                                             textSeconds: clip.textDuration, textColor: clip.textColorChoice.uiColor,
+                                             textTop: clip.carouselTextTop, canvas: ClipRenderer.carouselSize) { p in
+            report("Making the clip at 4:5…", p)
+        }
     }
 
     /// True when a file on the server is already about 4:5 (or between 4:5 and 1.91:1 for a photo).
