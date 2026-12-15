@@ -743,7 +743,7 @@ struct PostEditSheet: View {
                 }
             }
             .navigationDestination(isPresented: $reeditClip) {
-                ClipReeditView(post: current, plan: current.plan, pending: pendingClip) { clip, analysis, usingOriginal in
+                ClipReeditView(post: current, plan: current.plan, pending: pendingClip, inCarousel: entries.count > 1) { clip, analysis, usingOriginal in
                     pendingClip = PendingClip(clip: clip, analysis: analysis, usingOriginal: usingOriginal)
                 }
             }
@@ -1168,6 +1168,9 @@ struct ClipReeditView: View {
     var pending: PendingClip? = nil
     /// When set, Done hands the edits back to Edit Post (its Save makes and uploads them).
     var onEdited: ((ClipSuggestion, VideoAnalysis, Bool) -> Void)? = nil
+    /// The clip is item 1 of a carousel: edit it at 4:5 (its own carousel framing and text spot),
+    /// like every carousel item. Its full-height framing (YouTube's copy) is left as it is.
+    var inCarousel = false
     @EnvironmentObject var posts: PostsStore
     @State private var clip: ClipSuggestion
     @State private var analysis: VideoAnalysis?
@@ -1177,11 +1180,12 @@ struct ClipReeditView: View {
     /// False when the original couldn't be found and you're editing the scheduled video instead.
     @State private var usingOriginal = true
 
-    init(post: Post, plan: ClipPlan?, pending: PendingClip? = nil,
+    init(post: Post, plan: ClipPlan?, pending: PendingClip? = nil, inCarousel: Bool = false,
          onEdited: ((ClipSuggestion, VideoAnalysis, Bool) -> Void)? = nil) {
         self.post = post
         self.plan = plan
         self.pending = pending
+        self.inCarousel = inCarousel
         self.onEdited = onEdited
         var c = plan?.suggestion ?? ClipSuggestion(start: 0, end: 1, title: post.title, why: "", onScreenText: "",
                                                    caption: post.caption, hashtags: [])
@@ -1194,6 +1198,29 @@ struct ClipReeditView: View {
         _status = State(initialValue: plan != nil ? "Finding the original video…" : "Downloading the video…")
     }
 
+    /// The clip as the editor sees it in a carousel: its 4:5 framing and text spot in the usual places.
+    private func carouselClip(_ analysis: VideoAnalysis) -> Binding<ClipSuggestion> {
+        Binding(
+            get: {
+                var c = clip
+                c.framing = clip.carouselFramingValue(source: analysis.sourceSize)
+                c.textTop = clip.carouselTextTop
+                return c
+            },
+            set: { clip = fromCarousel($0) }
+        )
+    }
+
+    /// Back from the editor's 4:5 view: the framing and text spot are the carousel's; the full-height ones stay.
+    private func fromCarousel(_ edited: ClipSuggestion) -> ClipSuggestion {
+        var c = edited
+        c.carouselFraming = edited.framing
+        c.carouselTextTopSet = edited.textTop
+        c.framing = clip.framing
+        c.textTop = clip.textTop
+        return c
+    }
+
     var body: some View {
         ZStack {  // a real container, so .task below runs once
             if let analysis {
@@ -1202,8 +1229,11 @@ struct ClipReeditView: View {
                         Text("Editing the scheduled video. Its on-screen text is already part of the picture.")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.top, 6)
                     }
-                    ClipEditorView(clip: $clip, analysis: analysis, postID: post.id, showsCover: !post.isCarousel,
-                                   onSaveLater: onEdited.map { done -> (ClipSuggestion) -> Void in { edited in done(edited, analysis, usingOriginal) } }) { file, edited in
+                    ClipEditorView(clip: inCarousel ? carouselClip(analysis) : $clip, analysis: analysis, postID: post.id,
+                                   showsCover: !post.isCarousel && !inCarousel, carouselItem: inCarousel,
+                                   onSaveLater: onEdited.map { done -> (ClipSuggestion) -> Void in
+                                       { edited in done(inCarousel ? fromCarousel(edited) : edited, analysis, usingOriginal) }
+                                   }) { file, edited in
                         let latest = posts.posts.first { $0.id == post.id } ?? post
                         // A carousel also needs the clip at 4:5 (the tall one goes to YouTube).
                         var carousel: URL?
@@ -1231,7 +1261,7 @@ struct ClipReeditView: View {
                 .padding()
             }
         }
-        .navigationTitle(post.title.isEmpty ? "Edit video" : post.title)
+        .navigationTitle(inCarousel ? "Clip 1" : post.title.isEmpty ? "Edit video" : post.title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard analysis == nil, failure == nil else { return }
