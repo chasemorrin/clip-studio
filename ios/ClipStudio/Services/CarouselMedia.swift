@@ -559,12 +559,12 @@ struct CarouselEditor: View {
         }
         .sheet(item: Binding(get: { editing.map(EditingID.init) }, set: { editing = $0?.id })) { e in
             if let i = items.firstIndex(where: { $0.id == e.id }) {
-                ExtraItemEditor(item: $items[i], number: i + 2)
+                NavigationStack { ExtraItemEditor(item: $items[i], number: i + 2) }
             }
         }
         .sheet(isPresented: $editingClip, onDismiss: { Task { await makeClipThumb() } }) {
             if let clip, let analysis {
-                ClipCarouselFramer(clip: clip, analysis: analysis)
+                NavigationStack { ClipCarouselFramer(clip: clip, analysis: analysis) }
             }
         }
         .task(id: items.isEmpty) { if !items.isEmpty { await makeClipThumb() } }
@@ -599,7 +599,7 @@ struct CarouselEditor: View {
 }
 
 /// Wraps an id for `.sheet(item:)`.
-struct EditingID: Identifiable { let id: UUID }
+struct EditingID: Identifiable, Hashable { let id: UUID }
 
 // MARK: - Editing one item
 
@@ -613,9 +613,12 @@ struct ExtraItemEditor: View {
 
     var body: some View {
         Group {
-            if ready {
+            if ready && item.isVideo {
+                // A video gets the full clip editor (trim with the waveform, text, framing), at 4:5.
+                CarouselVideoEditor(item: $item, number: number)
+            } else if ready {
                 CarouselItemEditor(
-                    title: "Item \(number)",
+                    title: "Photo \(number)",
                     videoURL: item.isVideo ? item.url : nil,
                     image: image,
                     sourceSize: item.sourceSize,
@@ -641,6 +644,75 @@ struct ExtraItemEditor: View {
             }
             if !item.isVideo { image = UIImage(contentsOfFile: item.url.path) }
             ready = true
+        }
+    }
+}
+
+/// A carousel video in the full clip editor: trim (with the waveform and phrase breaths), on-screen
+/// text and framing, at the carousel's 4:5. Changes go straight into the item.
+struct CarouselVideoEditor: View {
+    @Binding var item: ExtraMedia
+    let number: Int
+    @Environment(\.dismiss) private var dismiss
+    @State private var analysis: VideoAnalysis?
+    @State private var clip = ClipSuggestion(start: 0, end: 1, title: "", why: "", onScreenText: "", caption: "", hashtags: [])
+    @State private var progress = 0.0
+    @State private var status = "Getting the video ready…"
+    @State private var failure: String?
+
+    var body: some View {
+        ZStack {
+            if let analysis {
+                ClipEditorView(clip: $clip, analysis: analysis, showsCover: false, carouselItem: true)
+            } else if let failure {
+                ContentUnavailableView {
+                    Label("Can't open this video", systemImage: "exclamationmark.triangle")
+                } description: { Text(failure) }
+            } else {
+                VStack(spacing: 14) {
+                    ProgressView(value: progress).frame(maxWidth: 240)
+                    Text(status).font(.headline)
+                }
+                .padding()
+            }
+        }
+        .navigationTitle("Clip \(number)")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
+        }
+        .onChange(of: clip) { _, c in
+            guard analysis != nil else { return }
+            item.start = c.start
+            item.end = c.end
+            item.text = c.onScreenText.isEmpty ? nil : c.onScreenText
+            item.textSeconds = c.textSeconds
+            item.textColor = c.textColor
+            item.textTop = c.textTop
+            if let f = c.framing { item.framing = f }
+        }
+        .onDisappear { item.writeThumbnail() }
+        .task {
+            guard analysis == nil, failure == nil else { return }
+            do {
+                let a = try await VideoAnalyzer.analyze(url: item.url, minimumDuration: 1, requireAudio: false) { p, label in
+                    Task { @MainActor in progress = p; status = label }
+                }
+                var c = ClipSuggestion(start: item.startValue, end: item.end ?? a.duration, title: "Clip \(number)", why: "",
+                                       onScreenText: item.textValue, caption: "", hashtags: [])
+                c.framing = item.framing ?? Framing.automatic(for: a.sourceSize, in: Framing.carousel)
+                c.textSeconds = item.textSeconds
+                c.textColor = item.textColor
+                c.textTop = item.textTopValue
+                c.fromClaude = false
+                clip = c
+                if item.duration == nil { item.duration = a.duration }
+                analysis = a
+            } catch {
+                failure = error.localizedDescription
+            }
         }
     }
 }
@@ -699,7 +771,6 @@ struct CarouselItemEditor: View {
     }
 
     var body: some View {
-        NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     FramedPreview(player: looper.player, source: sourceSize, framing: $framing,
@@ -732,7 +803,6 @@ struct CarouselItemEditor: View {
                     Button("Done") { looper.pause(); onDone(); dismiss() }
                 }
             }
-        }
         .onAppear { if let videoURL { looper.load(url: videoURL, start: start, end: end) } }
         .onDisappear { looper.pause(); onDone() }
         .onChange(of: start) { _, _ in looper.setRange(start: start, end: end) }
@@ -828,9 +898,9 @@ struct PostCarouselSection: View {
     @Binding var entries: [PostEntry]
     let post: Post
     var disabled = false
-    /// The item being edited. The editor sheet is shown by Edit Post itself: a sheet opened from
-    /// inside a form row closed Edit Post along with it.
-    @Binding var editing: UUID?
+    /// Opens an item in its editor (Edit Post shows it: a sheet opened from inside a form row
+    /// closed Edit Post along with it).
+    let onOpen: (PostEntry) -> Void
     @EnvironmentObject var posts: PostsStore
 
     @State private var thumbs: [UUID: UIImage] = [:]
@@ -845,7 +915,7 @@ struct PostCarouselSection: View {
                     CarouselStrip(items: $entries,
                                   trailing: AnyView(CarouselAddTile(picks: $picks, room: 10 - entries.count, busy: loading != nil)),
                                   tile: { entry in thumb(entry) }, isVideo: { $0.isVideo },
-                                  onTap: { open($0) },
+                                  onTap: { onOpen($0) },
                                   onRemove: { e in
                                       e.local?.delete()
                                       entries.removeAll { $0.id == e.id }
@@ -905,33 +975,6 @@ struct PostCarouselSection: View {
             Image(uiImage: image).resizable().scaledToFill()
         } else {
             Image(systemName: e.isVideo ? "video" : "photo").foregroundStyle(.secondary)
-        }
-    }
-
-    /// An item already on the server is downloaded first, so it can be framed.
-    private func open(_ e: PostEntry) {
-        if e.local != nil { editing = e.id; return }
-        // The clip: edit from its full-height copy (kept for YouTube) so nothing is lost.
-        guard let m = (e.wasFirst ? post.youtubeMedia : nil) ?? e.remote else { return }
-        Task {
-            loading = "Getting it ready to edit…"
-            error = nil
-            defer { loading = nil }
-            do {
-                let file = try await PostFiles.download(m, posts: posts)
-                let item: ExtraMedia?
-                if m.isVideo {
-                    item = try await ExtraMedia.video(at: file, moving: true)
-                } else {
-                    item = (try? Data(contentsOf: file)).flatMap(ExtraMedia.photo(data:))
-                    try? FileManager.default.removeItem(at: file)
-                }
-                guard let item, let i = entries.firstIndex(where: { $0.id == e.id }) else { return }
-                entries[i].local = item
-                editing = e.id
-            } catch {
-                self.error = error.localizedDescription
-            }
         }
     }
 

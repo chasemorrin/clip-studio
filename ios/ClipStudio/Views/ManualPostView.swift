@@ -211,7 +211,7 @@ struct ManualPostView: View {
         .workingOverlay(working, progress: progress)
         .sheet(item: Binding(get: { editing.map(EditingID.init) }, set: { editing = $0?.id })) { e in
             if let i = carousel.firstIndex(where: { $0.id == e.id }) {
-                ExtraItemEditor(item: $carousel[i], number: i + 1)
+                NavigationStack { ExtraItemEditor(item: $carousel[i], number: i + 1) }
             }
         }
         .onChange(of: addPicks) { _, new in

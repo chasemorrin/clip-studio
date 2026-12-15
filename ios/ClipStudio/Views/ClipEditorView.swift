@@ -83,6 +83,8 @@ struct ClipEditorView: View {
     var postID: String? = nil
     /// A Reel can have a cover frame (a carousel's cover is its first item).
     var showsCover = true
+    /// Editing a carousel item (not the post's clip): the 4:5 frame, and only the video itself.
+    var carouselItem = false
     var onSaveToPost: ((URL, ClipSuggestion) async throws -> Void)? = nil
 
     @StateObject private var looper = LoopingPlayer()
@@ -123,7 +125,8 @@ struct ClipEditorView: View {
                 FramedPreview(player: looper.player, source: analysis.sourceSize, framing: framingBinding,
                               text: clip.onScreenText, textColor: clip.textColorChoice.uiColor, showText: showsTextNow,
                               textTop: Binding(get: { clip.textTopValue },
-                                               set: { clip.textTop = $0; output = nil; saved = false }), onTap: { looper.togglePlay() })
+                                               set: { clip.textTop = $0; output = nil; saved = false }),
+                              canvas: canvas, onTap: { looper.togglePlay() })
                     .frame(maxHeight: 460)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -169,7 +172,7 @@ struct ClipEditorView: View {
                 trimRow(label: "Start", value: $clip.start, isStart: true)
                 trimRow(label: "End", value: $clip.end, isStart: false)
 
-                if !reEditing {
+                if !reEditing && !carouselItem {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Title").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                         TextField("Title for your calendar", text: $clip.title)
@@ -203,7 +206,7 @@ struct ClipEditorView: View {
                     }
                 }
 
-                if showsCover && clip.carousel.isEmpty {
+                if showsCover && !carouselItem && clip.carousel.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Cover").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                         let url = analysis.url
@@ -214,11 +217,14 @@ struct ClipEditorView: View {
                     }
                 }
 
-                if !reEditing {
+                if !reEditing && !carouselItem {
                     postDetails
                 }
 
-                if onSaveToPost == nil {
+                if carouselItem {
+                    Text("Part of a carousel: it posts at 4:5, exactly like this preview.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if onSaveToPost == nil {
                     CarouselEditor(items: Binding(get: { clip.carousel },
                                                   set: { clip.extras = $0.isEmpty ? nil : $0 }),
                                    clip: $clip, analysis: analysis)
@@ -227,7 +233,7 @@ struct ClipEditorView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
-                exportSection
+                if !carouselItem { exportSection }
 
                 if let message {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
@@ -246,7 +252,7 @@ struct ClipEditorView: View {
                         .disabled(!lookChanged || jobs.isBusy(clip.id))
                 }
             }
-            if !reEditing {
+            if !reEditing && !carouselItem {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         clip.keep.toggle()
@@ -272,6 +278,8 @@ struct ClipEditorView: View {
 
     /// Editing a clip that's already a post: only the video itself (length, text, framing) changes here.
     private var reEditing: Bool { onSaveToPost != nil }
+    /// The output frame: vertical, or 4:5 for a carousel item.
+    private var canvas: CGSize { carouselItem ? Framing.carousel : Framing.canvas }
 
     /// Caption, hashtags and YouTube title, for a new clip.
     @ViewBuilder
@@ -337,7 +345,7 @@ struct ClipEditorView: View {
     /// The clip's framing, set up automatically the first time.
     private var framingBinding: Binding<Framing> {
         Binding(
-            get: { clip.framing ?? Framing.automatic(for: analysis.sourceSize) },
+            get: { clip.framing ?? Framing.automatic(for: analysis.sourceSize, in: canvas) },
             set: { clip.framing = $0; output = nil; saved = false }
         )
     }
@@ -383,19 +391,19 @@ struct ClipEditorView: View {
                 Button("Whole picture") { framingBinding.wrappedValue = Framing(zoom: 1) }
                     .buttonStyle(.bordered)
                     .tint(f.zoom <= 1.001 ? Theme.accent : .secondary)
-                Button("Fill frame") { framingBinding.wrappedValue = Framing(zoom: Framing.fillZoom(source)).clamped(for: source) }
+                Button("Fill frame") { framingBinding.wrappedValue = Framing(zoom: Framing.fillZoom(source, in: canvas)).clamped(for: source, in: canvas) }
                     .buttonStyle(.bordered)
-                    .tint(abs(f.zoom - Framing.fillZoom(source)) < 0.01 && f.offsetX == 0 && f.offsetY == 0 ? Theme.accent : .secondary)
+                    .tint(abs(f.zoom - Framing.fillZoom(source, in: canvas)) < 0.01 && f.offsetX == 0 && f.offsetY == 0 ? Theme.accent : .secondary)
                 Spacer()
                 Text(f.zoom <= 1.001 ? "No crop" : String(format: "Zoom %.1f×", f.zoom))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             .controlSize(.small)
-            Text(f.crops(source)
+            Text(f.crops(source, in: canvas)
                  ? "Edges are cut off. Pinch to zoom out or drag to move. The export matches this preview."
                  : "Pinch to zoom, drag to move, tap to pause. The export matches this preview.")
                 .font(.caption)
-                .foregroundStyle(f.crops(source) ? .orange : .secondary)
+                .foregroundStyle(f.crops(source, in: canvas) ? .orange : .secondary)
         }
     }
 

@@ -434,6 +434,11 @@ struct PostEditSheet: View {
     @State private var originalEntries: [String] = []
     /// The carousel item open in its editor.
     @State private var editingItem: UUID?
+    /// The carousel item showing in the preview.
+    @State private var page = 0
+    /// Opening the post's clip in the clip editor.
+    @State private var reeditClip = false
+    @State private var preparingItem = false
 
     private var editableFields: [String] {
         [title, caption, String(Int(when.timeIntervalSince1970 / 60)), String(autoPost), String(youtube),
@@ -441,6 +446,61 @@ struct PostEditSheet: View {
     }
     private var mediaChanged: Bool { !originalEntries.isEmpty && entries.map(\.signature) != originalEntries }
     private var hasChanges: Bool { !original.isEmpty && (editableFields != original || mediaChanged) }
+
+    /// What the link under the preview says: the clip, or the carousel item that's showing.
+    private var editLabel: String? {
+        if current.isCarousel {
+            let i = min(page, current.media.count - 1)
+            return current.media[i].isVideo ? "Edit clip \(i + 1)" : "Edit photo \(i + 1)"
+        }
+        guard current.media.first?.isVideo == true else { return nil }
+        return current.plan != nil ? "Edit clip: trim, text, framing and cover" : "Edit video: trim, framing and cover"
+    }
+
+    /// Opens the item showing in the preview, the same way as tapping it in the carousel strip.
+    private func openShownItem() {
+        preview.player?.pause()
+        preview.playing = false
+        if !current.isCarousel { reeditClip = true; return }
+        let i = min(page, current.media.count - 1)
+        guard let entry = entries.first(where: { $0.remote?.key == current.media[i].key && $0.local == nil })
+                ?? entries.first(where: { $0.remote?.key == current.media[i].key }) else { return }
+        open(entry)
+    }
+
+    /// Opens one item: the post's clip in the clip editor, a video in the full clip editor at 4:5,
+    /// a photo in the framing editor. An item still on the server is downloaded first.
+    private func open(_ entry: PostEntry) {
+        preview.player?.pause()
+        preview.playing = false
+        if entry.wasFirst, entry.local == nil, current.plan != nil, current.media.first?.key == entry.remote?.key {
+            reeditClip = true
+            return
+        }
+        if entry.local != nil { editingItem = entry.id; return }
+        // The clip without its plan: edit from its full-height copy (kept for YouTube) so nothing is lost.
+        guard let m = (entry.wasFirst ? current.youtubeMedia : nil) ?? entry.remote else { return }
+        Task {
+            preparingItem = true
+            error = nil
+            defer { preparingItem = false }
+            do {
+                let file = try await PostFiles.download(m, posts: posts)
+                let item: ExtraMedia?
+                if m.type == "image" {
+                    item = (try? Data(contentsOf: file)).flatMap(ExtraMedia.photo(data:))
+                    try? FileManager.default.removeItem(at: file)
+                } else {
+                    item = try await ExtraMedia.video(at: file, moving: true)
+                }
+                guard let item, let i = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+                entries[i].local = item
+                editingItem = entry.id
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
 
     /// The latest copy from the server (it changes after re-editing the clip).
     private var current: Post { posts.posts.first { $0.id == post.id } ?? post }
@@ -472,24 +532,27 @@ struct PostEditSheet: View {
                         .listRowInsets(EdgeInsets())
                         .transition(.opacity)
                     } else {
-                        PostMediaPreview(post: current, files: $previewFiles, holder: preview)
+                        PostMediaPreview(post: current, files: $previewFiles, holder: preview, page: $page)
                             .listRowInsets(EdgeInsets())
                             .transition(.opacity)
                     }
-                    if current.isEditable, current.media.first?.isVideo == true,
-                       current.media.count == 1 || current.plan != nil {
-                        NavigationLink {
-                            ClipReeditView(post: current, plan: current.plan)
-                        } label: {
-                            Label(current.isCarousel ? "Edit the clip (item 1): trim, text and framing"
-                                  : current.plan != nil ? "Edit clip: trim, text, framing and cover" : "Edit video: trim, framing and cover",
-                                  systemImage: "scissors")
+                    if current.isEditable, let label = editLabel {
+                        Button { openShownItem() } label: {
+                            HStack {
+                                Label(label, systemImage: "scissors")
+                                Spacer()
+                                if preparingItem { ProgressView().controlSize(.small) }
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .disabled(preparingItem)
                     }
                 }
                 if current.isEditable && !current.media.isEmpty && !entries.isEmpty && current.state != .posted {
-                    PostCarouselSection(entries: $entries, post: current, disabled: jobs.isReplacingMedia(current.id),
-                                        editing: $editingItem)
+                    PostCarouselSection(entries: $entries, post: current, disabled: jobs.isReplacingMedia(current.id) || preparingItem,
+                                        onOpen: { open($0) })
                 }
                 if !current.isEditable && !current.isFullyPosted {
                     Section {
@@ -583,10 +646,13 @@ struct PostEditSheet: View {
                 if original.isEmpty { original = editableFields }
             }
             .onDisappear { preview.stop() }
-            .sheet(item: Binding(get: { editingItem.map(EditingID.init) }, set: { editingItem = $0?.id })) { e in
+            .navigationDestination(item: Binding(get: { editingItem.map(EditingID.init) }, set: { editingItem = $0?.id })) { e in
                 if let i = entries.firstIndex(where: { $0.id == e.id }), entries[i].local != nil {
                     ExtraItemEditor(item: Binding(get: { entries[i].local! }, set: { entries[i].local = $0 }), number: i + 1)
                 }
+            }
+            .navigationDestination(isPresented: $reeditClip) {
+                ClipReeditView(post: current, plan: current.plan)
             }
             .onChange(of: current.media.map(\.key)) { _, _ in
                 savedToPhotos = false
@@ -721,6 +787,8 @@ struct PostMediaPreview: View {
     let post: Post
     @Binding var files: [URL]
     @ObservedObject var holder: PreviewPlayer
+    /// Which carousel item is showing (swipe left and right).
+    var page: Binding<Int>? = nil
     @EnvironmentObject var posts: PostsStore
     @State private var loading = false
     @State private var failure: String?
@@ -741,6 +809,8 @@ struct PostMediaPreview: View {
                     Text("Loading preview…").font(.footnote).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 200)
+            } else if post.media.count > 1 {
+                carouselPager
             } else if post.media.first?.isVideo == true, let player {
                 // A plain video layer with our own controls. Apple's full player inside this scrolling
                 // form can lock the app up when you scroll while it plays.
@@ -792,6 +862,60 @@ struct PostMediaPreview: View {
 
     private func togglePlay() { holder.toggle() }
 
+    private var pageBinding: Binding<Int> { page ?? .constant(0) }
+
+    /// A carousel, one item at a time at 4:5: swipe for the next. Videos play on their page.
+    private var carouselPager: some View {
+        TabView(selection: pageBinding) {
+            ForEach(Array(files.enumerated()), id: \.offset) { i, file in
+                ZStack {
+                    Color.black
+                    if i < post.media.count, post.media[i].isVideo {
+                        if pageBinding.wrappedValue == i, let player {
+                            PlayerLayerView(player: player)
+                                .contentShape(Rectangle())
+                                .onTapGesture { togglePlay() }
+                                .overlay {
+                                    if !playing {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 30, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 72, height: 72)
+                                            .background(.black.opacity(0.45), in: Circle())
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                        } else {
+                            ProgressView()
+                        }
+                    } else if let img = UIImage(contentsOfFile: file.path) {
+                        Image(uiImage: img).resizable().scaledToFit()
+                    } else {
+                        placeholder("This file can't be shown.")
+                    }
+                }
+                .tag(i)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .always))
+        .aspectRatio(4 / 5, contentMode: .fit)
+        .frame(maxHeight: 460)
+        .frame(maxWidth: .infinity)
+        .background(Color.black)
+        .onChange(of: pageBinding.wrappedValue) { _, p in showPage(p) }
+    }
+
+    /// Loads the player for a carousel page's video (or stops it on a photo).
+    private func showPage(_ p: Int) {
+        guard p < files.count, p < post.media.count else { return }
+        if post.media[p].isVideo {
+            holder.load(files[p], key: mediaKey)
+        } else {
+            holder.stop()
+            holder.key = mediaKey
+        }
+    }
+
     private func load() async {
         guard !post.media.isEmpty else { return }
         // Already loaded (scrolled back into view): keep what's there, still playing.
@@ -808,7 +932,9 @@ struct PostMediaPreview: View {
             return
         }
         files = got
-        if isVideo, let first = got.first {
+        if post.media.count > 1 {
+            showPage(min(pageBinding.wrappedValue, got.count - 1))
+        } else if isVideo, let first = got.first {
             holder.load(first, key: mediaKey)
         } else {
             holder.stop()
