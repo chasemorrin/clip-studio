@@ -89,7 +89,31 @@ enum SourceVideo {
         }
     }
 
-    /// The footage behind each scheduled clip, kept on this phone: the clip's stretch of the original with
+    /// Finds the original video in Photos (downloading it from iCloud if needed) and returns a file URL.
+    static func load(assetId: String) async throws -> URL {
+        var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .notDetermined { status = await PHPhotoLibrary.requestAuthorization(for: .readWrite) }
+        guard status == .authorized || status == .limited else { throw LoadError.noAccess }
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil).firstObject else { throw LoadError.missing }
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .highQualityFormat
+        options.version = .current
+        return try await withCheckedThrowingContinuation { cont in
+            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
+                if let url = (avAsset as? AVURLAsset)?.url {
+                    cont.resume(returning: url)
+                } else if (info?[PHImageErrorKey] as? Error) != nil {
+                    cont.resume(throwing: LoadError.missing)
+                } else {
+                    cont.resume(throwing: LoadError.unsupported)
+                }
+            }
+        }
+    }
+}
+
+/// The footage behind each scheduled clip, kept on this phone: the clip's stretch of the original with
 /// 10 seconds to spare on each side, copied as is (no re-encoding, so no quality lost). Editing the
 /// post again always starts from here when the video isn't in Photos or Your footage anymore, so
 /// on-screen text, trim and framing can always be changed. Removed a few days after the post is up.
@@ -149,29 +173,5 @@ enum KeptFootage {
             all.removeValue(forKey: id)
         }
         save(all)
-    }
-}
-
-/// Finds the original video in Photos (downloading it from iCloud if needed) and returns a file URL.
-    static func load(assetId: String) async throws -> URL {
-        var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        if status == .notDetermined { status = await PHPhotoLibrary.requestAuthorization(for: .readWrite) }
-        guard status == .authorized || status == .limited else { throw LoadError.noAccess }
-        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil).firstObject else { throw LoadError.missing }
-        let options = PHVideoRequestOptions()
-        options.isNetworkAccessAllowed = true
-        options.deliveryMode = .highQualityFormat
-        options.version = .current
-        return try await withCheckedThrowingContinuation { cont in
-            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
-                if let url = (avAsset as? AVURLAsset)?.url {
-                    cont.resume(returning: url)
-                } else if (info?[PHImageErrorKey] as? Error) != nil {
-                    cont.resume(throwing: LoadError.missing)
-                } else {
-                    cont.resume(throwing: LoadError.unsupported)
-                }
-            }
-        }
     }
 }
