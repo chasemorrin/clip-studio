@@ -241,6 +241,15 @@ final class PostsStore: ObservableObject {
             let r = try await APIClient.shared.request("GET", "v1/items")
             posts = (r["items"] as? [[String: Any]] ?? []).compactMap(Post.init)
             error = nil
+            // For the "Posting…" bar at the top of every screen.
+            let going = posts.flatMap { p -> [String] in
+                let name = p.title.isEmpty ? "Post" : p.title
+                var out: [String] = []
+                if p.state == .posting { out.append("\(name) to Instagram") }
+                if p.youtube.state == .uploading { out.append("\(name) to YouTube") }
+                return out
+            }
+            if PostingStatus.shared.lines != going { PostingStatus.shared.lines = going }
             if !posts.isEmpty {
                 let keys = posts.flatMap { $0.media.map(\.key) + ($0.youtubeMedia.map { [$0.key] } ?? []) }
                 CarouselOriginals.prune(keeping: Set(keys))

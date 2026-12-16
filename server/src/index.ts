@@ -606,8 +606,9 @@ app.post("/v1/items/:id/publish-now", async (c) => {
   const later = (cur.publish_at ?? 0) > now;
   const otherWaits = later && ((!wantIg && cur.post_state === "queued") || (!wantYt && cur.yt_state === "queued"));
   if (otherWaits) {
-    // One platform now, the other later: a copy posts now and goes on the calendar at this moment;
-    // this post stays scheduled for the other platform and remembers the copy.
+    // One platform now, the other later: a copy posts now and goes on the calendar at this moment.
+    // This post stays as it was (both platforms still scheduled, in case you post it again then)
+    // and remembers the copy, so the app can say it already went out.
     const copyId = newId();
     await c.env.DB.prepare(
       `INSERT INTO items (id, user_id, title, pillar, format, date, status, notes, plan, caption, media, cover_ms, publish_at,
@@ -618,12 +619,10 @@ app.post("/v1/items/:id/publish-now", async (c) => {
     ).bind(copyId, today, now, wantIg ? "queued" : null, wantYt ? "queued" : null, now, now, cur.id, uid).run();
     await c.env.DB.prepare(
       `UPDATE items SET
-         post_state = CASE WHEN ? THEN NULL ELSE post_state END, post_error = CASE WHEN ? THEN NULL ELSE post_error END,
          ig_sent_item = CASE WHEN ? THEN ? ELSE ig_sent_item END,
-         yt_state = CASE WHEN ? THEN NULL ELSE yt_state END, yt_error = CASE WHEN ? THEN NULL ELSE yt_error END,
          yt_sent_item = CASE WHEN ? THEN ? ELSE yt_sent_item END,
          updated_at = ? WHERE id = ?`
-    ).bind(wantIg ? 1 : 0, wantIg ? 1 : 0, wantIg ? 1 : 0, copyId, wantYt ? 1 : 0, wantYt ? 1 : 0, wantYt ? 1 : 0, copyId, now, cur.id).run();
+    ).bind(wantIg ? 1 : 0, copyId, wantYt ? 1 : 0, copyId, now, cur.id).run();
     c.executionCtx.waitUntil((async () => {
       await runPublisher(c.env);
       await new Promise((r) => setTimeout(r, 20_000));

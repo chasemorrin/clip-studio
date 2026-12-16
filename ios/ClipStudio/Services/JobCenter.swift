@@ -199,8 +199,16 @@ extension View {
 
 /// Slides the bar in and out and moves the screen with it. It waits half a second before
 /// appearing, so it doesn't fight a screen that's closing at the same moment.
+/// What's going out to Instagram or YouTube right now (from the posts' statuses), for the bar at the top.
+@MainActor
+final class PostingStatus: ObservableObject {
+    static let shared = PostingStatus()
+    @Published var lines: [String] = []
+}
+
 private struct JobBannerHost: ViewModifier {
     @ObservedObject private var center = JobCenter.shared
+    @ObservedObject private var posting = PostingStatus.shared
     @State private var shown = false
     /// The job on the bar; kept after the work finishes so the bar can slide away showing it.
     @State private var lastJob: JobCenter.Job?
@@ -210,9 +218,14 @@ private struct JobBannerHost: ViewModifier {
             if shown, let job = center.current ?? lastJob {
                 JobBanner(job: job)
                     .transition(.move(edge: .top).combined(with: .opacity))
+            } else if !posting.lines.isEmpty {
+                // Nothing saving here, but something is going out: say so, on every screen.
+                PostingBanner(lines: posting.lines)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
             content
         }
+        .animation(.easeInOut(duration: 0.35), value: posting.lines.isEmpty)
         .onChange(of: center.current, initial: true) { _, job in
             if let job { lastJob = job }
         }
@@ -226,6 +239,28 @@ private struct JobBannerHost: ViewModifier {
                 withAnimation(.easeInOut(duration: 0.35)) { shown = has }
             }
         }
+    }
+}
+
+/// The bar at the top while a post is going out to Instagram or YouTube.
+struct PostingBanner: View {
+    let lines: [String]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small).frame(width: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Posting…").font(.caption.weight(.semibold))
+                Text(lines.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -139,6 +139,32 @@ enum ClipRenderer {
             mix = m
         }
 
+        // One pass: frames drawn (framing and text) and encoded straight to Instagram's format.
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("clip-\(UUID().uuidString.prefix(8)).mp4")
+        do {
+            let one = AVMutableVideoComposition()
+            one.customVideoCompositorClass = FrameCompositor.self
+            one.renderSize = target
+            one.frameDuration = CMTime(value: 1, timescale: 30)
+            one.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+            one.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+            one.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+            one.instructions = [FrameInstruction(
+                timeRange: CMTimeRange(start: .zero, duration: comp.duration), trackID: compVideo.trackID,
+                transform: transform, canvas: target,
+                overlay: trimmed.isEmpty ? nil : overlayImage(trimmed, color: textColor, top: CGFloat(textTop), size: target),
+                overlaySeconds: min(max(textSeconds, 1), end - start))]
+            try await InstagramEncoder.encodeComposition(comp, video: one, videoTrack: compVideo, audioTrack: compAudio,
+                                                         audioMix: mix, size: target,
+                                                         bitrate: InstagramEncoder.bitrate(forDuration: end - start),
+                                                         to: out, progress: progress)
+            progress(1)
+            return out
+        } catch {
+            // Fall back to the two-step way below (a separate copy first, then Instagram's format).
+            try? FileManager.default.removeItem(at: out)
+        }
+
         guard let session = AVAssetExportSession(asset: comp, presetName: AVAssetExportPresetHighestQuality) else { throw RenderError.cantExport }
         session.videoComposition = video
         session.audioMix = mix
@@ -155,8 +181,9 @@ enum ClipRenderer {
         defer { try? FileManager.default.removeItem(at: stage) }
 
         // Second pass: re-encode to Instagram's Reels spec at a sensible size.
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("clip-\(UUID().uuidString.prefix(8)).mp4")
-        try await InstagramEncoder.encode(stage, to: out) { p in progress(0.7 + p * 0.3) }
+        try await InstagramEncoder.encode(stage, to: out, bitrate: InstagramEncoder.bitrate(forDuration: end - start)) { p in
+            progress(0.7 + p * 0.3)
+        }
         progress(1)
         return out
     }
@@ -279,6 +306,26 @@ enum ClipRenderer {
             image.draw(in: place.placedRect(for: source, in: canvas))
         }
         return out.jpegData(compressionQuality: 0.95)
+    }
+
+    /// The text and its soft band drawn over a transparent frame, where they sit in the video.
+    static func overlayImage(_ text: String, color: UIColor, top: CGFloat, size: CGSize) -> CGImage? {
+        guard let image = textImage(text, color: color) else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let textFrame = CGRect(x: (size.width - image.size.width) / 2, y: top - textPad,
+                                   width: image.size.width, height: image.size.height)
+            let h = bandHeight(for: image.size.height)
+            let c = bandColor(for: color)
+            let colors = bandStops.map { c.withAlphaComponent($0.alpha).cgColor } as CFArray
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: bandStops.map(\.location)) {
+                ctx.cgContext.drawLinearGradient(g, start: CGPoint(x: 0, y: textFrame.midY - h / 2),
+                                                 end: CGPoint(x: 0, y: textFrame.midY + h / 2), options: [])
+            }
+            image.draw(in: textFrame)
+        }.cgImage
     }
 
     /// Small text near the top, over the first few seconds, fading in and out.

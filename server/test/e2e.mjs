@@ -417,7 +417,7 @@ try {
     const pn = await api("POST", `/v1/items/${r.json.item.id}/publish-now`, { instagram: false, youtube: true, date: "2026-12-16" });
     assert.equal(pn.status, 200, JSON.stringify(pn.json));
     assert.equal(pn.json.item.publishAt, later, "the original keeps its date");
-    assert.equal(pn.json.item.youtube.state, null, "YouTube moved to the copy");
+    assert.equal(pn.json.item.youtube.state, "queued", "the original still posts to YouTube at its time");
     assert.equal(pn.json.item.youtubeSentTo, pn.json.copy.id);
     assert.equal(pn.json.copy.copyOf, r.json.item.id); assert.equal(pn.json.copy.date, "2026-12-16");
     assert.equal(pn.json.copy.postState, null, "the copy only goes to YouTube");
@@ -436,7 +436,8 @@ try {
     copy = await itemById(pn2.json.copy.id);
     assert.equal(copy.postState, "posted", JSON.stringify(copy)); assert.equal(copy.youtube.state, null);
     it = await itemById(r2.json.item.id);
-    assert.equal(it.postState, null); assert.equal(it.instagramSentTo, copy.id); assert.equal(it.youtube.state, "queued");
+    assert.equal(it.postState, "queued", "still scheduled for Instagram too"); assert.equal(it.instagramSentTo, copy.id);
+    assert.equal(it.youtube.state, "queued");
     assert.equal(it.media.length, 1, "file kept for YouTube later, though the copy is done");
     assert.equal((await api("GET", `/v1/media-url/${k2}`)).status, 200);
     // The original can still be moved; its file isn't deleted while it needs it.

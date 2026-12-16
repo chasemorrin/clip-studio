@@ -44,6 +44,7 @@ struct MainTabs: View {
     @ObservedObject private var ideaLink = IdeaLink.shared
     @ObservedObject private var calendarLink = CalendarLink.shared
     @ObservedObject private var results = ResultsStore.shared
+    @EnvironmentObject private var posts: PostsStore
 
     var body: some View {
         TabView(selection: $tab) {
@@ -63,6 +64,14 @@ struct MainTabs: View {
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(3)
+        }
+        // Keep post statuses fresh on every tab: every few seconds while something is posting
+        // (or about to), so the "Posting…" bar comes and goes on time; otherwise every 30 seconds.
+        .task {
+            while !Task.isCancelled {
+                await posts.refresh()
+                try? await Task.sleep(for: .seconds(posts.somethingIsHappening ? 4 : 30))
+            }
         }
         // "Add media" on an idea opens the Clips tab.
         .onChange(of: ideaLink.openClips) { _, open in

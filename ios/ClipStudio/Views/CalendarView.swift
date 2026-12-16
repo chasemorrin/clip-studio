@@ -95,14 +95,7 @@ struct CalendarView: View {
             .navigationTitle("Calendar")
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $newIdeaDay) { d in NewIdeaSheet(day: d.day).withJobBanner() }
-            .task {
-                // Keep statuses fresh while this screen is open: every few seconds while
-                // something is posting (or about to), otherwise every 30 seconds.
-                while !Task.isCancelled {
-                    await posts.refresh()
-                    try? await Task.sleep(for: .seconds(posts.somethingIsHappening ? 4 : 30))
-                }
-            }
+            .task { await posts.refresh() }
             .sheet(item: $editing) { post in
                 Group {
                     if post.isIdea {
@@ -325,8 +318,18 @@ struct PostRow: View {
                         IdeaOnlyPill()
                     } else {
                         // A YouTube-only post isn't a reminder: don't show "Reminder only" for its Instagram side.
-                        if !(post.youtube.isOn && post.state == .notAutoPosting) { StatusPill(state: post.state) }
-                        if post.youtube.isOn { YouTubePill(status: post.youtube) }
+                        if !(post.youtube.isOn && post.state == .notAutoPosting) {
+                            HStack(spacing: 4) {
+                                if let id = post.instagramSentTo { PostedBeforeBadge(copyID: id) }
+                                StatusPill(state: post.state)
+                            }
+                        }
+                        if post.youtube.isOn {
+                            HStack(spacing: 4) {
+                                if let id = post.youtubeSentTo { PostedBeforeBadge(copyID: id) }
+                                YouTubePill(status: post.youtube)
+                            }
+                        }
                     }
                 }
             }
@@ -335,7 +338,6 @@ struct PostRow: View {
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            SentNote(post: post)
             if !post.caption.isEmpty {
                 Text(post.caption).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
             }
@@ -363,6 +365,27 @@ struct PostRow: View {
     }
 }
 
+/// Next to a platform's status on a post that already went out there once (with "Post now"): a small
+/// reminder that posting it at its time would post the same clip again.
+struct PostedBeforeBadge: View {
+    let copyID: String
+    @EnvironmentObject var posts: PostsStore
+
+    var body: some View {
+        let when = posts.posts.first { $0.id == copyID }?.publishAt
+        Label {
+            Text(when.map { "Posted \($0.formatted(.dateTime.month(.abbreviated).day()))" } ?? "Posted before")
+        } icon: {
+            Image(systemName: "arrow.triangle.2.circlepath")
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(.orange)
+        .padding(.horizontal, 6).padding(.vertical, 2)
+        .background(Color.orange.opacity(0.15), in: Capsule())
+        .accessibilityLabel(when.map { "Already posted \($0.formatted(whenFormatShort))" } ?? "Already posted before")
+    }
+}
+
 /// On a post that was sent to one platform right away: when it went (the copy on the calendar at that time).
 struct SentNote: View {
     let post: Post
@@ -379,7 +402,7 @@ struct SentNote: View {
         let copy = posts.posts.first { $0.id == id }
         let when = copy?.publishAt.map { $0.formatted(whenFormatShort) } ?? ""
         let state = platform == "Instagram" ? copy.map { $0.state == .posted } : copy.map { $0.youtube.state == .posted }
-        let text = copy == nil ? "Sent separately" : state == true ? "Already posted \(when)" : "Posting now (sent \(when))"
+        let text = copy == nil ? "Already posted before" : state == true ? "Already posted \(when)" : "Posting now (sent \(when))"
         return Label { Text("\(platform): \(text)") } icon: { Image(systemName: icon).foregroundStyle(tint) }
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -659,7 +682,7 @@ struct PostEditSheet: View {
                     Section {
                         SentNote(post: current)
                     } footer: {
-                        Text("It has its own post on the calendar at that time. This one stays scheduled for the rest; change its time above.")
+                        Text("That went out as its own post (on the calendar on that day). This one is still scheduled and would post the same clip again at its time. Turn a platform off below if you don't want that, or change the time.")
                     }
                 }
                 InstagramPostSection(autoPost: $autoPost, post: current, busy: saving,
