@@ -5,6 +5,7 @@ import { connectWithToken, finishConnect, startConnect } from "./instagram";
 import { runPublisher } from "./publisher";
 import { disconnectYouTube, finishYouTubeConnect, startYouTubeConnect } from "./youtube";
 import { checkItem, loadRow, refreshUser, runMetrics } from "./metrics";
+import { importUser, runImports } from "./imports";
 import { cachedInsights, computeInsights, readiness } from "./insights";
 
 type Vars = { uid: string };
@@ -130,7 +131,7 @@ app.delete("/v1/me", async (c) => {
   const { results } = await c.env.DB.prepare("SELECT key FROM media WHERE user_id = ?").bind(uid).all<{ key: string }>();
   for (const r of results) await c.env.MEDIA.delete(r.key);
   await disconnectYouTube(c.env, uid);
-  for (const t of ["metrics", "comments", "insights", "audience", "audience_days", "media", "items", "ig_accounts", "yt_accounts", "oauth_states"]) {
+  for (const t of ["metrics", "comments", "insights", "audience", "audience_days", "imports", "media", "items", "ig_accounts", "yt_accounts", "oauth_states"]) {
     await c.env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(uid).run();
   }
   await c.env.DB.prepare("DELETE FROM users WHERE id = ?").bind(uid).run();
@@ -146,6 +147,7 @@ interface ItemRow {
   yt_state: string | null; yt_title: string | null; yt_video_id: string | null; yt_privacy: string | null; yt_error: string | null;
   yt_description: string | null;
   ig_sent_item: string | null; yt_sent_item: string | null; copy_of: string | null;
+  source: string | null;
 }
 
 const toJson = (r: ItemRow) => ({
@@ -155,6 +157,8 @@ const toJson = (r: ItemRow) => ({
   postError: r.post_error, createdAt: r.created_at, updatedAt: r.updated_at,
   // Posted now as a separate copy (its id), while this post stays scheduled for the rest.
   instagramSentTo: r.ig_sent_item ?? null, youtubeSentTo: r.yt_sent_item ?? null, copyOf: r.copy_of ?? null,
+  // Posted outside Clip Studio (straight in Instagram or YouTube): only in Results, never on the calendar.
+  importedFrom: r.source ?? null,
   youtube: {
     state: r.yt_state, title: r.yt_title, description: r.yt_description, videoId: r.yt_video_id, privacy: r.yt_privacy, error: r.yt_error,
     url: r.yt_video_id ? `https://youtube.com/shorts/${r.yt_video_id}` : null,
@@ -447,6 +451,8 @@ app.post("/v1/items/:id/results/refresh", async (c) => {
 
 // Pull to refresh: followers and the newest posts right away, older posts on the next run.
 app.post("/v1/results/refresh", async (c) => {
+  // Posts made outside the app first, so their numbers come in with everything else.
+  await importUser(c.env, c.get("uid"));
   await refreshUser(c.env, c.get("uid"));
   return c.json({ ok: true });
 });
@@ -693,6 +699,7 @@ export default {
   fetch: app.fetch,
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(runPublisher(env).then((r) => console.log("publisher", JSON.stringify(r))));
-    ctx.waitUntil(runMetrics(env).then((n) => console.log("metrics", n)).catch((e) => console.log("metrics failed", String(e))));
+    ctx.waitUntil(runImports(env).then(() => runMetrics(env)).then((n) => console.log("metrics", n))
+      .catch((e) => console.log("metrics failed", String(e))));
   },
 };

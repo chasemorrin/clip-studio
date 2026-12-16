@@ -499,6 +499,23 @@ try {
     assert.equal(it.media[2].type, "youtube"); assert.equal(it.coverMs, 1500);
     assert.equal((await api("PATCH", `/v1/items/${id}`, { youtube: true })).status, 200, "the tall copy counts as a video for YouTube");
   });
+  await check("posts made outside the app are brought in for results, once, and only from the last month", async () => {
+    const r = await api("POST", "/v1/results/refresh");
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const items = (await api("GET", "/v1/items")).json.items;
+    const ig = items.filter((i) => i.importedFrom === "instagram");
+    assert.equal(ig.length, 1, JSON.stringify(ig));
+    assert.equal(ig[0].instagramMediaId, "media_c900"); assert.equal(ig[0].title, "Late night trio");
+    assert.equal(ig[0].postState, "posted"); assert.equal(ig[0].permalink, "https://instagram.com/reel/ext900");
+    const yt = items.filter((i) => i.importedFrom === "youtube");
+    assert.equal(yt.length, 1, JSON.stringify(yt));
+    assert.equal(yt[0].youtube.videoId, "ytext1"); assert.equal(yt[0].youtube.state, "posted");
+    await api("POST", "/v1/results/refresh");
+    const again = (await api("GET", "/v1/items")).json.items.filter((i) => i.importedFrom);
+    assert.equal(again.length, 2, "nothing added twice");
+    const res = (await api("GET", "/v1/results")).json;
+    assert.ok(res.metrics[ig[0].id], "its numbers are checked");
+  });
   await check("disconnect YouTube revokes access with Google", async () => {
     assert.equal((await api("POST", "/v1/youtube/disconnect")).json.disconnected, true);
     assert.equal((await api("GET", "/v1/me")).json.youtube, null);

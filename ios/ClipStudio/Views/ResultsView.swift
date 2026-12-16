@@ -9,7 +9,7 @@ struct ResultsView: View {
 
     /// Posted posts, newest first.
     private var posted: [Post] {
-        posts.posts.filter { results.metrics[$0.id] != nil }
+        posts.allPosts.filter { results.metrics[$0.id] != nil }
             .sorted { ($0.publishAt ?? .distantPast) > ($1.publishAt ?? .distantPast) }
     }
 
@@ -233,7 +233,7 @@ struct ResultsView: View {
     }
 
     private func link(for c: PostComment) -> URL? {
-        guard let post = posts.posts.first(where: { $0.id == c.itemId }) else { return nil }
+        guard let post = posts.allPosts.first(where: { $0.id == c.itemId }) else { return nil }
         return c.platform == "youtube" ? post.youtube.url : post.permalink
     }
 }
@@ -391,6 +391,10 @@ struct PostResultRow: View {
                 if let at = post.publishAt {
                     Text(at.formatted(.dateTime.month(.abbreviated).day())).font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            if post.importedFrom != nil {
+                Label("Posted outside the app", systemImage: "arrow.down.circle")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             ForEach(metrics.sorted { $0.platform < $1.platform }) { m in
                 MetricsLine(m: m)

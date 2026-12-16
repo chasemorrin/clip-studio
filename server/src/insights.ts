@@ -10,7 +10,7 @@ const MATURE_HOURS = 72;
 
 interface ItemRow {
   id: string; title: string; caption: string; format: string; plan: string | null; media: string;
-  publish_at: number | null; ig_due_at: number | null; yt_due_at: number | null; yt_title: string | null;
+  publish_at: number | null; ig_due_at: number | null; yt_due_at: number | null; yt_title: string | null; source: string | null;
 }
 interface MetricRow {
   item_id: string; platform: string; age_hours: number; views: number | null; reach: number | null; likes: number | null;
@@ -32,7 +32,7 @@ async function dataset(env: Env, uid: string, timeZone: string) {
   if (!mature.size) return [];
   const ids = [...mature.keys()];
   const { results: items } = await env.DB.prepare(
-    `SELECT id, title, caption, format, plan, media, publish_at, ig_due_at, yt_due_at, yt_title FROM items
+    `SELECT id, title, caption, format, plan, media, publish_at, ig_due_at, yt_due_at, yt_title, source FROM items
      WHERE user_id = ? AND id IN (${ids.map(() => "?").join(",")})`
   ).bind(uid, ...ids).all<ItemRow>();
 
@@ -75,6 +75,8 @@ async function dataset(env: Env, uid: string, timeZone: string) {
         ? media.filter((m: any) => m.type !== "youtube").length : null,
       caption: (it.caption || "").slice(0, 400),
       youtube_title: it.yt_title,
+      // Posted straight in Instagram or YouTube: no on-screen text or clip length is known for it.
+      posted_outside_app: it.source ? true : undefined,
       followers_gained_next_2_days: posted ? followersAfter(posted) : null,
       results,
     };

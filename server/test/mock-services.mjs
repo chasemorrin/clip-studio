@@ -52,7 +52,19 @@ export function start(port) {
     const bearer = (req.headers.authorization || "").replace(/^Bearer /, "");
     if (p === "/youtube/v3/channels") {
       if (!bearer.startsWith("ya29-")) return send(res, 401, { error: { message: "Invalid Credentials" } });
-      return send(res, 200, { items: [{ id: "UC123", snippet: { title: "Chase Morrin", customUrl: "@chasemorrin" }, statistics: { subscriberCount: "340" } }] });
+      return send(res, 200, { items: [{ id: "UC123", snippet: { title: "Chase Morrin", customUrl: "@chasemorrin" }, statistics: { subscriberCount: "340" },
+        contentDetails: { relatedPlaylists: { uploads: "UU123" } } }] });
+    }
+    // The channel's uploads: one made in YouTube itself (recent) and one too old for the first import.
+    if (p === "/youtube/v3/playlistItems") {
+      if (url.searchParams.get("playlistId") !== "UU123") return send(res, 404, { error: { message: "not found" } });
+      const day = 86400_000;
+      return send(res, 200, { items: [
+        { snippet: { title: "Solo piano, live in YouTube", description: "From the app", publishedAt: new Date(Date.now() - 2 * day).toISOString() },
+          contentDetails: { videoId: "ytext1", videoPublishedAt: new Date(Date.now() - 2 * day).toISOString() } },
+        { snippet: { title: "Old one", description: "", publishedAt: new Date(Date.now() - 45 * day).toISOString() },
+          contentDetails: { videoId: "ytold1", videoPublishedAt: new Date(Date.now() - 45 * day).toISOString() } },
+      ] });
     }
     if (p === "/upload/youtube/v3/videos" && req.method === "POST") {
       if (!bearer.startsWith("ya29-")) return send(res, 401, { error: { message: "Invalid Credentials" } });
@@ -73,7 +85,7 @@ export function start(port) {
       return send(res, 200, { rows: [[11.5, 76.2, 4, 6, 1]] });
     }
     if (p === "/youtube/v3/commentThreads") {
-      return send(res, 200, { items: [{ id: "t1", snippet: { topLevelComment: { id: "Ugx1", snippet: {
+      return send(res, 200, { items: [{ id: "t1", snippet: { topLevelComment: { id: `Ugx1-${url.searchParams.get("videoId")}`, snippet: {
         authorDisplayName: "@bassplayer", textDisplay: "Great feel", likeCount: 2, publishedAt: "2026-11-30T14:00:00Z" } } } }] });
     }
     if (p.startsWith("/upload-session/") && req.method === "PUT") {
@@ -127,6 +139,16 @@ export function start(port) {
     if (p === "/v25.0/1789" && req.method === "GET") return send(res, 200, { id: "1789", username: "chasemorrin_test" });
 
     let m;
+    // The account's posts: one made straight in Instagram (recent), one too old for the first import.
+    if (p === "/v25.0/1789/media" && req.method === "GET") {
+      const day = 86400_000;
+      return send(res, 200, { data: [
+        { id: "media_c900", caption: "Late night trio\n#jazz", media_type: "VIDEO", media_product_type: "REELS",
+          timestamp: new Date(Date.now() - 3 * day).toISOString(), permalink: "https://instagram.com/reel/ext900" },
+        { id: "media_c901", caption: "Story", media_type: "IMAGE", media_product_type: "STORY", timestamp: new Date(Date.now() - day).toISOString() },
+        { id: "media_c902", caption: "Ancient", media_type: "IMAGE", media_product_type: "FEED", timestamp: new Date(Date.now() - 40 * day).toISOString() },
+      ] });
+    }
     if ((m = p.match(/^\/v25\.0\/1789\/media$/)) && req.method === "POST") {
       const q = url.searchParams;
       const mediaUrl = q.get("video_url") || q.get("image_url");

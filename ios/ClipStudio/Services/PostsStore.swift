@@ -38,6 +38,9 @@ struct Post: Identifiable, Hashable {
     var youtubeSentTo: String?
     /// This post is such a copy, of the post with this id.
     var copyOf: String?
+    /// Posted straight in Instagram or YouTube, not with Clip Studio ("instagram" / "youtube"):
+    /// only in Results, never on the calendar.
+    var importedFrom: String?
     var plan: ClipPlan?
     var youtube = YouTubeStatus()
 
@@ -98,6 +101,7 @@ struct Post: Identifiable, Hashable {
         instagramSentTo = d["instagramSentTo"] as? String
         youtubeSentTo = d["youtubeSentTo"] as? String
         copyOf = d["copyOf"] as? String
+        importedFrom = d["importedFrom"] as? String
         plan = ClipPlan(json: d["plan"])
         youtube = YouTubeStatus(d["youtube"] as? [String: Any])
     }
@@ -189,7 +193,12 @@ enum PostingSchedule {
 
 @MainActor
 final class PostsStore: ObservableObject {
+    /// Posts made in Clip Studio (the calendar, ideas, everything you schedule).
     @Published private(set) var posts: [Post] = []
+    /// Posts made straight in Instagram or YouTube, for Results only.
+    @Published private(set) var imported: [Post] = []
+    /// Both, for Results.
+    var allPosts: [Post] { posts + imported }
     @Published var loading = false
     @Published var error: String?
 
@@ -239,7 +248,9 @@ final class PostsStore: ObservableObject {
         defer { loading = false }
         do {
             let r = try await APIClient.shared.request("GET", "v1/items")
-            posts = (r["items"] as? [[String: Any]] ?? []).compactMap(Post.init)
+            let all = (r["items"] as? [[String: Any]] ?? []).compactMap(Post.init)
+            posts = all.filter { $0.importedFrom == nil }
+            imported = all.filter { $0.importedFrom != nil }
             error = nil
             // For the "Posting…" bar at the top of every screen.
             let going = posts.flatMap { p -> [String] in
