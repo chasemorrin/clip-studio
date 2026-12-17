@@ -143,12 +143,17 @@ struct CollaboratorsField: View {
     @Binding var names: [String]
     @AppStorage(FriendHandles.storageKey) private var handlesJSON = "[]"
     @State private var typing = ""
+    /// The name being typed is already in `names` (so Save keeps it even without pressing return).
+    @State private var draft: String?
     @FocusState private var focused: Bool
     static let max = 3
 
+    /// The names shown as bubbles: everything but the one still being typed.
+    private var committed: [String] { names.filter { $0 != draft } }
+
     private var query: String { typing.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "@", with: "").lowercased() }
     private var suggestions: [FriendHandle] {
-        let all = FriendHandles.decode(handlesJSON).filter { !names.contains($0.handle) }
+        let all = FriendHandles.decode(handlesJSON).filter { !committed.contains($0.handle) }
         guard !query.isEmpty else { return focused ? Array(all.prefix(6)) : [] }
         return Array(all.filter { $0.handle.contains(query) || $0.name.lowercased().contains(query) }.prefix(6))
     }
@@ -158,11 +163,11 @@ struct CollaboratorsField: View {
             HStack {
                 Text("Collaborators").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
-                Text("\(names.count) of \(Self.max)").font(.caption2).foregroundStyle(.tertiary)
+                Text("\(committed.count) of \(Self.max)").font(.caption2).foregroundStyle(.tertiary)
             }
-            if !names.isEmpty {
+            if !committed.isEmpty {
                 HStack(spacing: 6) {
-                    ForEach(names, id: \.self) { n in
+                    ForEach(committed, id: \.self) { n in
                         HStack(spacing: 4) {
                             Text("@\(n)").font(.footnote.weight(.medium))
                             Button { names.removeAll { $0 == n } } label: {
@@ -177,7 +182,7 @@ struct CollaboratorsField: View {
                     }
                 }
             }
-            if names.count < Self.max {
+            if committed.count < Self.max {
                 TextField("Add @username", text: $typing)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -185,8 +190,9 @@ struct CollaboratorsField: View {
                     .onSubmit { add(query) }
                     .onChange(of: typing) { _, v in
                         // A space or comma ends a name, like Instagram's own field.
-                        if v.hasSuffix(" ") || v.hasSuffix(",") { add(query) }
+                        if v.hasSuffix(" ") || v.hasSuffix(",") { add(query) } else { updateDraft() }
                     }
+                    .onChange(of: focused) { _, on in if !on { add(query) } }
                 if !suggestions.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
@@ -208,11 +214,22 @@ struct CollaboratorsField: View {
         }
     }
 
+    private static func valid(_ n: String) -> Bool { n.range(of: "^[a-z0-9._]{1,30}$", options: .regularExpression) != nil }
+
+    /// Keeps what's being typed in the list as it's typed, so it's saved even if you tap Save straight away.
+    private func updateDraft() {
+        if let d = draft { names.removeAll { $0 == d }; draft = nil }
+        let n = query
+        guard Self.valid(n), !names.contains(n), names.count < Self.max else { return }
+        names.append(n)
+        draft = n
+    }
+
     private func add(_ raw: String) {
+        if let d = draft { names.removeAll { $0 == d }; draft = nil }
         let n = raw.trimmingCharacters(in: CharacterSet(charactersIn: " ,@")).lowercased()
         typing = ""
-        guard names.count < Self.max, !n.isEmpty, !names.contains(n),
-              n.range(of: "^[a-z0-9._]{1,30}$", options: .regularExpression) != nil else { return }
+        guard names.count < Self.max, !n.isEmpty, !names.contains(n), Self.valid(n) else { return }
         names.append(n)
     }
 }

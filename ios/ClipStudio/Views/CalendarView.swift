@@ -746,6 +746,9 @@ struct PostEditSheet: View {
                 }
             }
             .onAppear {
+                // Only the first time: this runs again on coming back from an editor, and must not
+                // undo what you've changed here (caption, collaborators, time…).
+                guard original.isEmpty else { return }
                 when = max(post.publishAt ?? Date(), Date().addingTimeInterval(120))
                 caption = post.caption
                 title = post.title
