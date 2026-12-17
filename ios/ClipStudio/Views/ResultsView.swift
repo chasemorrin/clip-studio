@@ -8,6 +8,8 @@ struct ResultsView: View {
     @State private var open: Post?
     /// How many comments are showing; See more adds 20.
     @State private var commentsShown = 20
+    /// How many posts are showing; See more adds 10.
+    @State private var postsShown = 10
 
     /// Posted posts, newest first.
     private var posted: [Post] {
@@ -202,9 +204,18 @@ struct ResultsView: View {
     private var topPostsSection: some View {
         if !posted.isEmpty {
             Section("Your posts") {
-                ForEach(posted.prefix(40)) { post in
+                ForEach(posted.prefix(postsShown)) { post in
                     Button { open = post } label: { PostResultRow(post: post, metrics: results.metrics[post.id] ?? []) }
                         .buttonStyle(.plain)
+                }
+                if posted.count > postsShown {
+                    Button {
+                        postsShown += 10
+                    } label: {
+                        Text("See more (\(posted.count - postsShown) more)")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
                 }
             }
         }
