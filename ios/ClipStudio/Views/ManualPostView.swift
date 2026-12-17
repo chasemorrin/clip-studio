@@ -90,6 +90,7 @@ struct ManualPostView: View {
     @State private var addPicks: [PhotosPickerItem] = []
     /// A single video's cover frame (seconds; nil = Instagram picks).
     @State private var coverSeconds: Double?
+    @State private var collaborators: [String] = []
 
     private var instagramConnected: Bool { session.instagramUsername != nil }
     private var isCarousel: Bool { items.count > 1 }
@@ -178,7 +179,7 @@ struct ManualPostView: View {
                             postNow: (instagramConnected && autoPost) || toYouTube ? { Task { await run(now: .all) } } : nil)
                 PushBackSection(day: when, excluding: IdeaLink.shared.idea?.id, isOn: $pushBack)
                 InstagramPostSection(autoPost: $autoPost, busy: working != nil,
-                                     postNow: { Task { await run(now: .instagram) } })
+                                     postNow: { Task { await run(now: .instagram) } }, collaborators: $collaborators)
                 if !isCarousel, let url = items.first?.videoURL {
                     CoverPicker(load: { url }, seconds: $coverSeconds)
                 }
@@ -280,6 +281,7 @@ struct ManualPostView: View {
         let memo = JobMemo()
         let carousel = self.carousel
         let cover = CoverDefaults.ms(coverSeconds, length: .greatestFiniteMagnitude)
+        let collaborators = self.collaborators
         if isCarousel {
             JobCenter.shared.add(name) { report in
                 if memo.extras == nil {
@@ -302,7 +304,8 @@ struct ManualPostView: View {
                     report("Scheduling…", nil)
                     memo.postID = try await posts.create(title: name, caption: fullCaption, format: "carousel",
                                                          media: (memo.extras ?? []) + memo.media, at: when, autoPost: ig,
-                                                         youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription)
+                                                         youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription,
+                                                         collaborators: collaborators)
                 }
                 return try await PostJobs.finish(memo.postID!, posts: posts, when: when, now: now, pushBack: pushBack, report: report)
             }
@@ -334,7 +337,7 @@ struct ManualPostView: View {
                 memo.postID = try await posts.create(title: name, caption: fullCaption, format: format,
                                                      media: memo.media, at: when, autoPost: ig,
                                                      youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription,
-                                                     coverMs: format == "reel" ? cover : nil)
+                                                     coverMs: format == "reel" ? cover : nil, collaborators: collaborators)
             }
             return try await PostJobs.finish(memo.postID!, posts: posts, when: when, now: now, pushBack: pushBack, report: report)
         }

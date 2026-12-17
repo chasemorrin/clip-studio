@@ -24,6 +24,7 @@ struct ScheduleSheet: View {
     @State private var working: String?
     @State private var progress: Double?
     @State private var error: String?
+    @State private var collaborators: [String] = []
 
     private var instagramConnected: Bool { session.instagramUsername != nil }
     private var toYouTube: Bool { youtube && session.youtubeChannel != nil }
@@ -39,7 +40,8 @@ struct ScheduleSheet: View {
                             busy: working != nil)
                 PushBackSection(day: when, excluding: IdeaLink.shared.idea?.id, isOn: $pushBack)
                 InstagramPostSection(autoPost: $autoPost, busy: working != nil,
-                                     postNow: { schedule(now: .instagram) }, captionText: clip.fullCaption)
+                                     postNow: { schedule(now: .instagram) }, captionText: clip.fullCaption,
+                                     collaborators: $collaborators)
                 YouTubeOptionsSection(isOn: $youtube, title: $youtubeTitle, busy: working != nil,
                                       postNow: { schedule(now: .youtube) }, hashtags: $youtubeTags,
                                       compact: true)
@@ -95,7 +97,7 @@ struct ScheduleSheet: View {
         let work = PostJobs.scheduleClip(snapshot, analysis: analysis, posts: posts, at: when,
                                          autoPost: instagramConnected && autoPost, youtube: toYouTube,
                                          youtubeTitle: YouTubeText.title(youtubeTitle, tags: ytTags),
-                                         now: now, pushBack: now == nil && pushBack)
+                                         now: now, pushBack: now == nil && pushBack, collaborators: collaborators)
         JobCenter.shared.add(snapshot.title, clipID: snapshot.id, work: work)
         clip.scheduledFor = now == nil ? when : Date()
         dismiss()
@@ -135,6 +137,86 @@ struct WhenSection: View {
 }
 
 /// Instagram: post automatically at the time above, its status, and post now.
+/// Up to 3 people invited as collaborators: the post also shows on their profile (and to their followers)
+/// once they accept the invite in Instagram. Suggests your saved @handles as you type.
+struct CollaboratorsField: View {
+    @Binding var names: [String]
+    @AppStorage(FriendHandles.storageKey) private var handlesJSON = "[]"
+    @State private var typing = ""
+    @FocusState private var focused: Bool
+    static let max = 3
+
+    private var query: String { typing.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "@", with: "").lowercased() }
+    private var suggestions: [FriendHandle] {
+        let all = FriendHandles.decode(handlesJSON).filter { !names.contains($0.handle) }
+        guard !query.isEmpty else { return focused ? Array(all.prefix(6)) : [] }
+        return Array(all.filter { $0.handle.contains(query) || $0.name.lowercased().contains(query) }.prefix(6))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Collaborators").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(names.count) of \(Self.max)").font(.caption2).foregroundStyle(.tertiary)
+            }
+            if !names.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(names, id: \.self) { n in
+                        HStack(spacing: 4) {
+                            Text("@\(n)").font(.footnote.weight(.medium))
+                            Button { names.removeAll { $0 == n } } label: {
+                                Image(systemName: "xmark.circle.fill").font(.footnote)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Remove @\(n)")
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Theme.accent.opacity(0.18), in: Capsule())
+                    }
+                }
+            }
+            if names.count < Self.max {
+                TextField("Add @username", text: $typing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focused)
+                    .onSubmit { add(query) }
+                    .onChange(of: typing) { _, v in
+                        // A space or comma ends a name, like Instagram's own field.
+                        if v.hasSuffix(" ") || v.hasSuffix(",") { add(query) }
+                    }
+                if !suggestions.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(suggestions) { h in
+                                Button { add(h.handle) } label: {
+                                    Text(h.name.isEmpty ? "@\(h.handle)" : "\(h.name) · @\(h.handle)")
+                                        .font(.caption)
+                                        .padding(.horizontal, 8).padding(.vertical, 4)
+                                        .background(Color.secondary.opacity(0.15), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            Text("They get an invite in Instagram; once they accept, the post shows on their profile too.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private func add(_ raw: String) {
+        let n = raw.trimmingCharacters(in: CharacterSet(charactersIn: " ,@")).lowercased()
+        typing = ""
+        guard names.count < Self.max, !n.isEmpty, !names.contains(n),
+              n.range(of: "^[a-z0-9._]{1,30}$", options: .regularExpression) != nil else { return }
+        names.append(n)
+    }
+}
+
 struct InstagramPostSection: View {
     @Binding var autoPost: Bool
     /// The post's current state, on the Calendar's edit page.
@@ -145,6 +227,8 @@ struct InstagramPostSection: View {
     var captionText: String? = nil
     /// …or editable (the Calendar's edit page).
     var caption: Binding<String>? = nil
+    /// Instagram usernames to invite as collaborators.
+    var collaborators: Binding<[String]>? = nil
     @EnvironmentObject var session: SessionStore
 
     private var connected: Bool { session.instagramUsername != nil }
@@ -178,6 +262,13 @@ struct InstagramPostSection: View {
             }
             .disabled(!connected || posted)
             captionRow
+            if let collaborators {
+                CollaboratorsField(names: collaborators)
+                    .disabled(posted)
+                if let note = post?.collaboratorsNote {
+                    Text(note).font(.caption).foregroundStyle(.orange)
+                }
+            }
             if let post, post.state != .notAutoPosting {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {

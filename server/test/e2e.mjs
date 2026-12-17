@@ -467,6 +467,21 @@ try {
     const it = await itemById(r.json.item.id);
     assert.equal(it.youtube.state, "failed"); assert.match(it.youtube.error, /interrupted/);
   });
+  await check("collaborators are invited on the post (up to 3, cleaned up), and can be changed", async () => {
+    const { key } = await clipOf(5000);
+    const before = new Set(containers.keys());
+    const r = await api("POST", "/v1/items", { title: "Trio", format: "reel", media: [{ key, type: "video" }],
+      collaborators: ["@BassPlayer", "drummer.one", "bad name!", "drummer.one", "sax_1", "fourth"],
+      publishAt: Math.floor(Date.now() / 1000) - 30, autoPost: true });
+    assert.equal(r.status, 201, JSON.stringify(r.json));
+    assert.deepEqual(r.json.item.collaborators, ["bassplayer", "drummer.one", "sax_1"]);
+    await tick();
+    const made = [...containers.entries()].filter(([k]) => !before.has(k)).map(([, c]) => c.params);
+    assert.equal(made.length, 1, JSON.stringify(made));
+    assert.equal(made[0].collaborators, "bassplayer,drummer.one,sax_1");
+    const p = await api("PATCH", `/v1/items/${r.json.item.id}`, { collaborators: [] });
+    assert.deepEqual(p.json.item.collaborators, []);
+  });
   await check("a carousel posts its items to Instagram and only its tall clip to YouTube", async () => {
     const square = await clipOf(400_000); // the clip at 4:5, for the carousel
     const tall = await clipOf(900_000);   // the same clip at full height, for YouTube

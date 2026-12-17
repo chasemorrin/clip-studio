@@ -41,6 +41,9 @@ struct Post: Identifiable, Hashable {
     /// Posted straight in Instagram or YouTube, not with Clip Studio ("instagram" / "youtube"):
     /// only in Results, never on the calendar.
     var importedFrom: String?
+    /// Instagram usernames invited as collaborators (up to 3), and why they were left off if Instagram refused.
+    var collaborators: [String] = []
+    var collaboratorsNote: String?
     var plan: ClipPlan?
     var youtube = YouTubeStatus()
 
@@ -102,6 +105,8 @@ struct Post: Identifiable, Hashable {
         youtubeSentTo = d["youtubeSentTo"] as? String
         copyOf = d["copyOf"] as? String
         importedFrom = d["importedFrom"] as? String
+        collaborators = d["collaborators"] as? [String] ?? []
+        collaboratorsNote = d["collaboratorsNote"] as? String
         plan = ClipPlan(json: d["plan"])
         youtube = YouTubeStatus(d["youtube"] as? [String: Any])
     }
@@ -297,7 +302,7 @@ final class PostsStore: ObservableObject {
     @discardableResult
     func schedule(file: URL, carouselFile: URL? = nil, clip: ClipSuggestion, at date: Date, autoPost: Bool, youtube: Bool = false,
                   youtubeTitle: String? = nil, extraMedia: [(key: String, type: String)] = [], sourceAssetID: String? = nil,
-                  sourceProjectID: UUID? = nil) async throws -> String {
+                  sourceProjectID: UUID? = nil, collaborators: [String] = []) async throws -> String {
         let tall = try await APIClient.shared.upload(file: file)
         var media: [(key: String, type: String)] = [tall]
         if !extraMedia.isEmpty {
@@ -310,7 +315,8 @@ final class PostsStore: ObservableObject {
                                 media: media, at: date, autoPost: autoPost, youtube: youtube, youtubeTitle: youtubeTitle,
                                 youtubeDescription: clip.youtubeDescription,
                                 plan: ClipPlan.json(clip: clip, assetId: sourceAssetID, projectId: sourceProjectID),
-                                coverMs: extraMedia.isEmpty ? CoverDefaults.ms(clip.coverSeconds, length: clip.length) : nil)
+                                coverMs: extraMedia.isEmpty ? CoverDefaults.ms(clip.coverSeconds, length: clip.length) : nil,
+                                collaborators: collaborators)
     }
 
     /// Replaces a scheduled clip's video after re-editing it, and removes the old file.
@@ -392,7 +398,8 @@ final class PostsStore: ObservableObject {
     @discardableResult
     func create(title: String, caption: String, notes: String = "", format: String,
                 media: [(key: String, type: String)], at date: Date, autoPost: Bool, youtube: Bool = false, youtubeTitle: String? = nil,
-                youtubeDescription: String? = nil, plan: [String: Any]? = nil, coverMs: Int? = nil) async throws -> String {
+                youtubeDescription: String? = nil, plan: [String: Any]? = nil, coverMs: Int? = nil,
+                collaborators: [String] = []) async throws -> String {
         var body: [String: Any] = [
             "title": title,
             "pillar": "live",
@@ -410,6 +417,7 @@ final class PostsStore: ObservableObject {
         if let youtubeDescription, youtubeDescription != caption { body["ytDescription"] = youtubeDescription }
         if let plan { body["plan"] = plan }
         if let coverMs { body["coverMs"] = coverMs }
+        if !collaborators.isEmpty { body["collaborators"] = collaborators }
         // Made from an idea (Ideas → Add media): the idea becomes this post, keeping its title and breakdown.
         if let idea = IdeaLink.shared.idea {
             body["title"] = idea.title.isEmpty ? title : idea.title
@@ -454,7 +462,8 @@ final class PostsStore: ObservableObject {
     }
 
     func update(_ post: Post, title: String, publishAt: Date, caption: String, autoPost: Bool,
-                youtube: Bool? = nil, youtubeTitle: String? = nil, youtubeDescription: String? = nil) async throws {
+                youtube: Bool? = nil, youtubeTitle: String? = nil, youtubeDescription: String? = nil,
+                collaborators: [String]? = nil) async throws {
         var body: [String: Any] = [
             "title": title,
             "publishAt": Int(publishAt.timeIntervalSince1970),
@@ -469,6 +478,7 @@ final class PostsStore: ObservableObject {
         if let youtubeTitle { body["ytTitle"] = String(youtubeTitle.prefix(100)) }
         // Same as the caption → nil, so YouTube follows later caption edits.
         if let youtubeDescription { body["ytDescription"] = youtubeDescription == caption ? (NSNull() as Any) : (youtubeDescription as Any) }
+        if let collaborators { body["collaborators"] = collaborators }
         try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: body)
         await refresh()
     }

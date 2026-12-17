@@ -479,6 +479,7 @@ struct PostEditSheet: View {
     /// The post's photos and videos while you edit them (added, removed, reordered, re-framed).
     @State private var entries: [PostEntry] = []
     @State private var originalEntries: [String] = []
+    @State private var collaborators: [String] = []
     /// The carousel item open in its editor.
     @State private var editingItem: UUID?
     /// The carousel item showing in the preview.
@@ -493,7 +494,7 @@ struct PostEditSheet: View {
 
     private var editableFields: [String] {
         [title, caption, String(Int(when.timeIntervalSince1970 / 60)), String(autoPost), String(youtube),
-         youtubeTitle, youtubeTags]
+         youtubeTitle, youtubeTags, collaborators.joined(separator: ",")]
     }
     private var mediaChanged: Bool {
         pendingClip != nil || (!originalEntries.isEmpty && entries.map(\.signature) != originalEntries)
@@ -686,7 +687,8 @@ struct PostEditSheet: View {
                     }
                 }
                 InstagramPostSection(autoPost: $autoPost, post: current, busy: saving,
-                                     postNow: { Task { await postNow(.instagram) } }, caption: $caption)
+                                     postNow: { Task { await postNow(.instagram) } }, caption: $caption,
+                                     collaborators: $collaborators)
                 if current.hasVideo || current.youtube.isOn {
                     YouTubeOptionsSection(isOn: $youtube, title: $youtubeTitle, status: current.youtube, busy: saving,
                                           postNow: current.hasVideo ? { Task { await postNow(.youtube) } } : nil,
@@ -725,6 +727,7 @@ struct PostEditSheet: View {
                         let ytTitle = youtube ? fullYouTubeTitle : nil
                         let ytDescription = youtubeDescription
                         let newMedia = mediaChanged ? entries : nil
+                        let collab = collaborators
                         let clipEdit = pendingClip
                         JobCenter.shared.add(title.isEmpty ? "Post" : title, postID: target.id, replacesMedia: newMedia != nil) { report in
                             if let newMedia {
@@ -732,7 +735,8 @@ struct PostEditSheet: View {
                             }
                             report("Saving changes…", nil)
                             try await posts.update(target, title: title, publishAt: when, caption: caption, autoPost: autoPost,
-                                                   youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription)
+                                                   youtube: yt, youtubeTitle: ytTitle, youtubeDescription: ytDescription,
+                                                   collaborators: collab)
                             await posts.pushBackAfterScheduling(push, day: when, newID: target.id)
                             return "Saved"
                         }
@@ -745,6 +749,7 @@ struct PostEditSheet: View {
                 when = max(post.publishAt ?? Date(), Date().addingTimeInterval(120))
                 caption = post.caption
                 title = post.title
+                collaborators = post.collaborators
                 if entries.isEmpty {
                     entries = post.media.enumerated().map { PostEntry(remote: $1, wasFirst: $0 == 0) }
                     originalEntries = entries.map(\.signature)
@@ -800,7 +805,7 @@ extension PostEditSheet {
         do {
             try await posts.update(current, title: title, publishAt: when, caption: caption, autoPost: autoPost,
                                    youtube: session.youtubeChannel != nil ? youtube : nil, youtubeTitle: fullYouTubeTitle,
-                                   youtubeDescription: youtubeDescription)
+                                   youtubeDescription: youtubeDescription, collaborators: collaborators)
             if target == .all {
                 try await posts.postNow(id: post.id, all: true)
                 CalendarLink.shared.show(Date())

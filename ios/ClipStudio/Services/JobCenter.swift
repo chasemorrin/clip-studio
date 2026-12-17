@@ -354,7 +354,7 @@ enum PostJobs {
     /// calendar, then posts it now or moves other posts back if asked.
     static func scheduleClip(_ clip: ClipSuggestion, analysis: VideoAnalysis, posts: PostsStore, at when: Date,
                              autoPost: Bool, youtube: Bool, youtubeTitle: String,
-                             now: PostNowTarget? = nil, pushBack: Bool = false) -> JobCenter.Work {
+                             now: PostNowTarget? = nil, pushBack: Bool = false, collaborators: [String] = []) -> JobCenter.Work {
         let memo = JobMemo()
         return { report in
             if memo.file == nil || !FileManager.default.fileExists(atPath: memo.file!.path) {
@@ -384,7 +384,7 @@ enum PostJobs {
                 memo.postID = try await posts.schedule(file: memo.file!, carouselFile: memo.carouselFile, clip: clip, at: when, autoPost: autoPost,
                                                        youtube: youtube, youtubeTitle: youtubeTitle,
                                                        extraMedia: memo.extras ?? [], sourceAssetID: analysis.sourceAssetID,
-                                                       sourceProjectID: analysis.sourceProjectID)
+                                                       sourceProjectID: analysis.sourceProjectID, collaborators: collaborators)
                 // Keep the clip's footage on this phone so it can always be edited again from the original.
                 await KeptFootage.keep(postID: memo.postID!, source: analysis.url, sourceOffset: analysis.sourceOffset,
                                        start: clip.start, end: clip.end)

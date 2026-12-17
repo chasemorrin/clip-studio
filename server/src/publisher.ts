@@ -5,6 +5,7 @@ import { IgAccount, IgError, containerStatus, createContainer, publishContainer,
 interface MediaRef { key: string; type: "video" | "image" | "youtube"; }
 interface Row {
   id: string; user_id: string; format: string; caption: string; media: string; cover_ms: number | null;
+  collaborators?: string | null;
   post_state: string; ig_children: string | null; ig_container_id: string | null; post_attempts: number;
 }
 
@@ -30,6 +31,22 @@ async function step(env: Env, row: Row): Promise<void> {
   // The "youtube" item is the tall version of a carousel's clip, for YouTube only.
   const media: MediaRef[] = (JSON.parse(row.media || "[]") as MediaRef[]).filter((m) => m.type !== "youtube");
   const caption = row.caption || "";
+  // Collaborators get an invite in Instagram; the post shows on their profile once they accept.
+  const collaborators: string[] = row.collaborators ? JSON.parse(row.collaborators) : [];
+  const withCollaborators = (p: Record<string, string>) =>
+    collaborators.length ? { ...p, collaborators: collaborators.join(",") } : p;
+  /** Instagram can refuse collaborators (an account that doesn't allow invites): post without them, and say so. */
+  const create = async (p: Record<string, string>) => {
+    try {
+      return await createContainer(env, acct, withCollaborators(p));
+    } catch (e) {
+      if (!collaborators.length) throw e;
+      const c = await createContainer(env, acct, p);
+      await env.DB.prepare("UPDATE items SET collab_note = ? WHERE id = ?")
+        .bind(`Instagram wouldn't add the collaborators, so it posted without them (${e instanceof Error ? e.message : String(e)}).`.slice(0, 400), row.id).run();
+      return c;
+    }
+  };
 
   if (row.post_state === "queued") {
     if (!media.length) return fail(env, row.id, "There's no clip or photo attached to this post.");
@@ -50,7 +67,7 @@ async function step(env: Env, row: Row): Promise<void> {
     const params: Record<string, string> = m.type === "video"
       ? { media_type: "REELS", video_url: url, caption, share_to_feed: "true", ...(row.cover_ms != null ? { thumb_offset: String(row.cover_ms) } : {}) }
       : { image_url: url, caption };
-    const c = await createContainer(env, acct, params);
+    const c = await create(params);
     return update(env, row.id, { post_state: "publishing", ig_container_id: c.id, post_attempts: 0, post_error: null });
   }
 
@@ -64,7 +81,7 @@ async function step(env: Env, row: Row): Promise<void> {
       if (row.post_attempts + 1 >= MAX_WAIT_CHECKS) return fail(env, row.id, "Instagram took too long to process the carousel. Try again.");
       return update(env, row.id, { post_attempts: row.post_attempts + 1 });
     }
-    const c = await createContainer(env, acct, { media_type: "CAROUSEL", children: ids.join(","), caption });
+    const c = await create({ media_type: "CAROUSEL", children: ids.join(","), caption });
     return update(env, row.id, { post_state: "publishing", ig_container_id: c.id, post_attempts: 0 });
   }
 
@@ -87,7 +104,7 @@ async function step(env: Env, row: Row): Promise<void> {
 export async function runPublisher(env: Env): Promise<{ processed: number; refreshed: number; youtube: number }> {
   const refreshed = await refreshTokens(env);
   const { results } = await env.DB.prepare(
-    `SELECT id, user_id, format, caption, media, cover_ms, post_state, ig_children, ig_container_id, post_attempts FROM items
+    `SELECT id, user_id, format, caption, media, cover_ms, collaborators, post_state, ig_children, ig_container_id, post_attempts FROM items
      WHERE (post_state = 'queued' AND COALESCE(ig_due_at, publish_at) <= ?) OR post_state IN ('children', 'publishing')
      ORDER BY publish_at LIMIT 25`
   ).bind(nowSec()).all<Row>();

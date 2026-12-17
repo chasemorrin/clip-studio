@@ -148,6 +148,7 @@ interface ItemRow {
   yt_description: string | null;
   ig_sent_item: string | null; yt_sent_item: string | null; copy_of: string | null;
   source: string | null;
+  collaborators: string | null; collab_note: string | null;
 }
 
 const toJson = (r: ItemRow) => ({
@@ -159,6 +160,7 @@ const toJson = (r: ItemRow) => ({
   instagramSentTo: r.ig_sent_item ?? null, youtubeSentTo: r.yt_sent_item ?? null, copyOf: r.copy_of ?? null,
   // Posted outside Clip Studio (straight in Instagram or YouTube): only in Results, never on the calendar.
   importedFrom: r.source ?? null,
+  collaborators: r.collaborators ? JSON.parse(r.collaborators) : [], collaboratorsNote: r.collab_note ?? null,
   youtube: {
     state: r.yt_state, title: r.yt_title, description: r.yt_description, videoId: r.yt_video_id, privacy: r.yt_privacy, error: r.yt_error,
     url: r.yt_video_id ? `https://youtube.com/shorts/${r.yt_video_id}` : null,
@@ -176,6 +178,14 @@ async function applyFields(env: Env, uid: string, body: any, current: ItemRow | 
   if (STATUSES.includes(body.status)) f.status = body.status;
   if (FORMATS.includes(body.format)) f.format = body.format;
   if ("plan" in body) f.plan = body.plan == null ? null : JSON.stringify(body.plan).slice(0, 100_000);
+  if ("collaborators" in body) {
+    // Instagram usernames (up to 3), without the @.
+    const list = Array.isArray(body.collaborators) ? body.collaborators : [];
+    const names = [...new Set(list.map((n: unknown) => String(n).trim().replace(/^@/, "").toLowerCase())
+      .filter((n: string) => /^[a-z0-9._]{1,30}$/.test(n)))].slice(0, 3);
+    f.collaborators = names.length ? JSON.stringify(names) : null;
+    f.collab_note = null;
+  }
   if ("coverMs" in body) f.cover_ms = Number.isFinite(body.coverMs) ? Math.max(0, Math.round(body.coverMs)) : null;
   if (Array.isArray(body.media)) {
     // "youtube": the full 9:16 version of a carousel's clip, for YouTube only (Instagram skips it).
@@ -618,9 +628,9 @@ app.post("/v1/items/:id/publish-now", async (c) => {
     const copyId = newId();
     await c.env.DB.prepare(
       `INSERT INTO items (id, user_id, title, pillar, format, date, status, notes, plan, caption, media, cover_ms, publish_at,
-         post_state, yt_state, yt_title, yt_description, copy_of, created_at, updated_at)
+         post_state, yt_state, yt_title, yt_description, copy_of, collaborators, created_at, updated_at)
        SELECT ?, user_id, title, pillar, format, ?, status, notes, plan, caption, media, cover_ms, ?,
-         ?, ?, yt_title, yt_description, id, ?, ?
+         ?, ?, yt_title, yt_description, id, collaborators, ?, ?
        FROM items WHERE id = ? AND user_id = ?`
     ).bind(copyId, today, now, wantIg ? "queued" : null, wantYt ? "queued" : null, now, now, cur.id, uid).run();
     await c.env.DB.prepare(
