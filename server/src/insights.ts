@@ -33,7 +33,8 @@ async function dataset(env: Env, uid: string, timeZone: string) {
   const ids = [...mature.keys()];
   const { results: items } = await env.DB.prepare(
     `SELECT id, title, caption, format, plan, media, publish_at, ig_due_at, yt_due_at, yt_title, source FROM items
-     WHERE user_id = ? AND id IN (${ids.map(() => "?").join(",")})`
+     WHERE user_id = ? AND id IN (${ids.map(() => "?").join(",")})
+     ORDER BY COALESCE(ig_due_at, yt_due_at, publish_at, 0)`
   ).bind(uid, ...ids).all<ItemRow>();
 
   const fmt = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "numeric", hour12: true });
@@ -118,13 +119,14 @@ Give 3 to 6 findings.`;
 export async function computeInsights(env: Env, uid: string, timeZone: string) {
   const { have, need } = await readiness(env, uid);
   if (have < need) throw new HttpError(409, "not_enough", `What's working starts after ${need} posts have a few days of results (you have ${have}).`);
-  const data = await dataset(env, uid, timeZone);
+  // The newest 60 posts: plenty to see patterns, and keeps Claude's reply quick (well under a minute or two).
+  const data = (await dataset(env, uid, timeZone)).slice(-60);
   const res = await fetch(`${env.ANTHROPIC_BASE || "https://api.anthropic.com"}/v1/messages`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({
       model: env.CLAUDE_MODEL,
-      max_tokens: Math.min(3000, Number(env.CLAUDE_MAX_TOKENS)),
+      max_tokens: Math.max(4000, Number(env.CLAUDE_MAX_TOKENS) || 0),
       system: SYSTEM,
       messages: [{ role: "user", content: `Here are ${data.length} posts:\n${JSON.stringify(data)}` }],
     }),
@@ -132,6 +134,7 @@ export async function computeInsights(env: Env, uid: string, timeZone: string) {
   const out: any = await res.json().catch(() => ({}));
   if (!res.ok) throw new HttpError(502, "claude_error", res.status === 429 || res.status === 529 ? "Claude is busy right now. Try again in a minute." : "Claude couldn't read your results. Try again.");
   const text: string = (out.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
+  console.log("insights", uid, data.length, "posts", out.stop_reason, out.usage?.output_tokens);
   const start = text.indexOf("{"), end = text.lastIndexOf("}");
   let body: any;
   try {

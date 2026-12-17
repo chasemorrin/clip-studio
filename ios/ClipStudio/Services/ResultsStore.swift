@@ -215,7 +215,9 @@ final class ResultsStore: ObservableObject {
             error = nil
             loadedOnce = true
             // Enough posts: keep "What's working" fresh on its own (first time, every 3 new posts, or weekly).
+            // After a failure, wait half an hour before trying again on its own (Update now still works).
             if insightsReady, !updatingInsights,
+               Date().timeIntervalSince(insightsFailedAt ?? .distantPast) > 1800,
                insights == nil || have >= (insights?.postCount ?? 0) + 3
                 || Date().timeIntervalSince(insights?.createdAt ?? .distantPast) > 7 * 86400 {
                 Task { await refreshInsights() }
@@ -225,9 +227,14 @@ final class ResultsStore: ObservableObject {
         }
     }
 
+    /// Why "What's working" couldn't be made last time, and when.
+    @Published var insightsError: String?
+    private var insightsFailedAt: Date?
+
     func refreshInsights() async {
         guard insightsReady, !updatingInsights else { return }
         updatingInsights = true
+        insightsError = nil
         defer { updatingInsights = false }
         do {
             let r = try await APIClient.shared.request("POST", "v1/insights/refresh",
@@ -237,7 +244,8 @@ final class ResultsStore: ObservableObject {
                 PerformanceNotes.save(i.notesForSuggestions)
             }
         } catch {
-            self.error = error.localizedDescription
+            insightsError = error.localizedDescription
+            insightsFailedAt = Date()
         }
     }
 

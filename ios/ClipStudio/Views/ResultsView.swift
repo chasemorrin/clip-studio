@@ -302,10 +302,23 @@ struct WhatsWorkingSection: View {
                     }
                 }
                 .disabled(results.updatingInsights)
-            } else if results.insightsReady {
+                if let e = results.insightsError {
+                    Text("Couldn't update: \(e)").font(.caption).foregroundStyle(.orange)
+                }
+            } else if results.insightsReady && results.updatingInsights {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Claude is reading your results for the first time…").font(.footnote)
+                    Text("Claude is reading your results for the first time. This takes about a minute.").font(.footnote)
+                }
+            } else if results.insightsReady {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(results.insightsError.map { "Couldn't read your results: \($0)" } ?? "Ready to read your results.")
+                        .font(.footnote).foregroundStyle(results.insightsError != nil ? .orange : .secondary)
+                    Button {
+                        Task { await results.refreshInsights() }
+                    } label: {
+                        Label("Try again", systemImage: "arrow.clockwise")
+                    }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
