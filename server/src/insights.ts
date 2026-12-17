@@ -101,7 +101,7 @@ const SYSTEM = `You analyze a musician's short-form video results (Instagram Ree
 You get one JSON object per post: what the clip was like (length, on-screen text and how long/where it showed, caption, when it was posted, carousel or not) and its results some days after posting.
 Compare posts against this creator's own typical results, not against the internet. The creator's top goal is GAINING FOLLOWERS AND SUBSCRIBERS: weigh "follows" (Instagram followers from a photo/carousel post), "subs_gained" (YouTube subscribers from a video) and "followers_gained_next_2_days" (Instagram followers gained on the account in the two days after a reel posted; an estimate, since Instagram doesn't count follows per reel) most heavily. Then views and reach, then saves, shares, comments, watch time, % watched and skip rate (lower is better) as signs the content landed.
 Be honest about sample size: with few posts, say patterns are early. Never invent numbers; cite real ones from the data.
-Save your answer with the save_insights tool. Its fields:
+Always answer by calling the save_insights tool once, with no other text. Its fields:
 {
   "summary": "2-3 plain sentences on the clearest patterns",
   "findings": [ { "title": "short headline", "detail": "1-2 sentences with the numbers behind it", "strength": "strong" | "some" | "early" } ],
@@ -159,7 +159,8 @@ export async function computeInsights(env: Env, uid: string, timeZone: string) {
         max_tokens: 8000,
         system: SYSTEM,
         tools: [SAVE_TOOL],
-        tool_choice: { type: "tool", name: "save_insights" },
+        // This model doesn't allow forcing a tool, so it's asked to (in SYSTEM) and left free to choose.
+        tool_choice: { type: "auto" },
         messages: [{ role: "user", content: `Here are ${data.length} posts:\n${JSON.stringify(data)}` }],
       }),
     });

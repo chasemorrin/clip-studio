@@ -102,7 +102,7 @@ export function start(port) {
       const b = JSON.parse(body);
       state.claudeBodies.push(b);
       if (req.headers["x-api-key"] !== "test-anthropic-key") return send(res, 401, { error: { message: "bad key" } });
-      if (state.claudeReply && b.tool_choice) return send(res, 200, { content: [{ type: "tool_use", id: "tu1", name: b.tool_choice.name, input: JSON.parse(state.claudeReply) }], stop_reason: "tool_use" });
+      if (state.claudeReply && b.tools?.length) return send(res, 200, { content: [{ type: "tool_use", id: "tu1", name: b.tools[0].name, input: JSON.parse(state.claudeReply) }], stop_reason: "tool_use" });
       if (state.claudeReply) return send(res, 200, { content: [{ type: "text", text: state.claudeReply }], stop_reason: "end_turn" });
       return send(res, 200, { content: [{ type: "text", text: `echo:${b.messages[0].content}` }], stop_reason: "end_turn", usage: { input_tokens: 5, output_tokens: 3 } });
     }
