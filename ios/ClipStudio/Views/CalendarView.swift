@@ -491,7 +491,15 @@ struct PostEditSheet: View {
     @State private var preparingItem = false
     /// The post's clip, re-edited here and not saved yet (made and uploaded when you tap Save).
     @State private var pendingClip: PendingClip?
-    @State private var coach: PostCoachSheet.Mode?
+    /// Ask Claude: true shows the last answer, false asks again.
+    @State private var coach: CoachOpen?
+    @State private var coachSaved: PostCoachResult?
+    /// On-screen text picked in Ask Claude, put in place when the clip editor opens.
+    @State private var presetText: String?
+    enum CoachOpen: String, Identifiable {
+        case ask, previous
+        var id: String { rawValue }
+    }
 
     private var editableFields: [String] {
         [title, caption, String(Int(when.timeIntervalSince1970 / 60)), String(autoPost), String(youtube),
@@ -543,6 +551,18 @@ struct PostEditSheet: View {
         guard let only = entries.first, only.isVideo else { return nil }
         if only.local != nil || current.isCarousel { return "Edit video" }
         return current.plan != nil ? "Edit clip: trim, text, framing and cover" : "Edit video: trim, framing and cover"
+    }
+
+    /// Ask Claude's on-screen text: opens the post's clip (wherever it sits in a carousel).
+    private func openClipForText() {
+        if let i = entries.firstIndex(where: \.wasFirst), entries[i].local == nil, current.plan != nil {
+            page = i
+            preview.player?.pause()
+            preview.playing = false
+            reeditClip = true
+        } else {
+            openShownItem()
+        }
     }
 
     /// Opens the item showing in the preview, the same way as tapping it in the carousel strip.
@@ -712,25 +732,41 @@ struct PostEditSheet: View {
                     }
                 }
                 Section {
-                    Menu {
-                        Button("Check this post's strength", systemImage: "gauge.with.dots.needle.67percent") { coach = .rate }
-                        Button("Suggest text and caption", systemImage: "text.badge.star") { coach = .suggest }
+                    Button {
+                        coach = .ask
                     } label: {
-                        Label("Ask Claude", systemImage: "sparkles")
+                        Label("Ask Claude: rate this post and suggest text and caption", systemImage: "sparkles")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    if coachSaved != nil {
+                        Button {
+                            coach = .previous
+                        } label: {
+                            Label("See previous suggestions", systemImage: "clock.arrow.circlepath")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
                     }
                 } footer: {
                     Text("Uses what's working in your results.")
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
             }
-            .sheet(item: $coach) { mode in
-                PostCoachSheet(mode: mode, context: coachContext, editable: current.isEditable,
+            .sheet(item: $coach) { open in
+                PostCoachSheet(postID: post.id, context: coachContext, editable: current.isEditable,
+                               canSetText: current.plan != nil,
+                               previous: open == .previous ? coachSaved : nil,
+                               onAnswer: { coachSaved = $0 },
                                useCaption: { caption = $0 }, useYouTubeTitle: { youtubeTitle = $0 },
-                               editText: { _ in
-                                   // After the sheet closes: open the clip so the copied text can be pasted in.
-                                   DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { page = 0; openShownItem() }
+                               useText: { t in
+                                   presetText = current.plan != nil ? t : nil
+                                   // After the sheet closes: open the clip with the text in place (or to paste it).
+                                   DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { openClipForText() }
                                })
             }
+            .onAppear { if coachSaved == nil { coachSaved = PostCoachHistory.load(post.id) } }
+            .onChange(of: reeditClip) { _, open in if !open { presetText = nil } }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Edit post")
             .navigationBarTitleDisplayMode(.inline)
@@ -794,6 +830,7 @@ struct PostEditSheet: View {
             }
             .navigationDestination(isPresented: $reeditClip) {
                 ClipReeditView(post: current, plan: current.plan, pending: pendingClip, inCarousel: entries.count > 1,
+                               presetText: presetText,
                                editorTitle: entries.count > 1
                                    ? "Video \((entries.firstIndex(where: \.wasFirst) ?? 0) + 1)" : "Video") { clip, analysis, usingOriginal in
                     pendingClip = PendingClip(clip: clip, analysis: analysis, usingOriginal: usingOriginal)
@@ -808,8 +845,15 @@ struct PostEditSheet: View {
                 }
             }
             // After re-editing the clip, pick up its new title and caption.
-            .onChange(of: current.caption) { _, v in caption = v; original = editableFields }
-            .onChange(of: current.title) { _, v in title = v; original = editableFields }
+            // Only when you haven't changed it here: never overwrite your own edits (or a caption from Ask Claude).
+            .onChange(of: current.caption) { old, v in
+                guard caption == old else { return }
+                caption = v; original = editableFields
+            }
+            .onChange(of: current.title) { old, v in
+                guard title == old else { return }
+                title = v; original = editableFields
+            }
         }
     }
 }
@@ -1261,6 +1305,9 @@ struct ClipReeditView: View {
     var inCarousel = false
     /// The title at the top: "Video 2" in a carousel, "Video" on its own.
     var editorTitle: String? = nil
+    /// On-screen text from Ask Claude, put in once the editor is open (so Done lights up).
+    var presetText: String? = nil
+    @State private var presetApplied = false
     @EnvironmentObject var posts: PostsStore
     @State private var clip: ClipSuggestion
     @State private var analysis: VideoAnalysis?
@@ -1270,9 +1317,10 @@ struct ClipReeditView: View {
     /// False when the original couldn't be found and you're editing the scheduled video instead.
     @State private var usingOriginal = true
 
-    init(post: Post, plan: ClipPlan?, pending: PendingClip? = nil, inCarousel: Bool = false, editorTitle: String? = nil,
-         onEdited: ((ClipSuggestion, VideoAnalysis, Bool) -> Void)? = nil) {
+    init(post: Post, plan: ClipPlan?, pending: PendingClip? = nil, inCarousel: Bool = false, presetText: String? = nil,
+         editorTitle: String? = nil, onEdited: ((ClipSuggestion, VideoAnalysis, Bool) -> Void)? = nil) {
         self.editorTitle = editorTitle
+        self.presetText = presetText
         self.post = post
         self.plan = plan
         self.pending = pending
@@ -1335,6 +1383,12 @@ struct ClipReeditView: View {
                         try await posts.replaceClip(latest, file: file, carouselFile: carousel, clip: edited,
                                                     sourceAssetID: usingOriginal ? analysis.sourceAssetID : nil,
                                                     sourceProjectID: usingOriginal ? analysis.sourceProjectID : nil)
+                    }
+                    .onAppear {
+                        // After the editor notes how the clip started, so the new text counts as a change.
+                        guard let t = presetText, !presetApplied, usingOriginal else { return }
+                        presetApplied = true
+                        DispatchQueue.main.async { clip.onScreenText = t }
                     }
                 }
             } else if let failure {

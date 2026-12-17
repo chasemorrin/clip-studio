@@ -697,24 +697,44 @@ struct PostCoachContext {
     }
 }
 
-/// The little Claude button at the bottom of Edit Post: rate the post, or suggest text and a caption.
-struct PostCoachSheet: View {
-    enum Mode: String, Identifiable {
-        case rate, suggest
-        var id: String { rawValue }
-    }
+/// Claude's last answer for a post, kept on this phone so you can look at it again without asking again.
+struct PostCoachResult: Codable {
+    var answer: [String: [String]]
+    var date: Date
+}
 
-    let mode: Mode
+enum PostCoachHistory {
+    private static func key(_ postID: String) -> String { "postCoach.\(postID)" }
+    static func load(_ postID: String) -> PostCoachResult? {
+        guard let d = UserDefaults.standard.data(forKey: key(postID)) else { return nil }
+        return try? JSONDecoder().decode(PostCoachResult.self, from: d)
+    }
+    static func save(_ r: PostCoachResult, for postID: String) {
+        if let d = try? JSONEncoder().encode(r) { UserDefaults.standard.set(d, forKey: key(postID)) }
+    }
+}
+
+/// Ask Claude, at the bottom of Edit Post: one answer that rates the post and suggests text and a caption.
+struct PostCoachSheet: View {
+    let postID: String
     let context: PostCoachContext
     let editable: Bool
+    /// The post's clip can take new on-screen text in the clip editor (it's made from the original video).
+    let canSetText: Bool
+    /// Show this earlier answer instead of asking again.
+    var previous: PostCoachResult? = nil
+    var onAnswer: (PostCoachResult) -> Void = { _ in }
     var useCaption: (String) -> Void
     var useYouTubeTitle: (String) -> Void
-    var editText: (String) -> Void
+    var useText: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var loading = true
+    @State private var loading = false
     @State private var error: String?
-    @State private var answer: [String: [String]] = [:]
+    @State private var result: PostCoachResult?
     @State private var used: Set<String> = []
+
+    private var answer: [String: [String]] { result?.answer ?? [:] }
+    private func first(_ k: String) -> String { answer[k]?.first ?? "" }
 
     var body: some View {
         NavigationStack {
@@ -722,46 +742,54 @@ struct PostCoachSheet: View {
                 if loading {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text(mode == .rate ? "Claude is checking this post…" : "Claude is writing ideas…").foregroundStyle(.secondary)
+                        Text("Claude is checking this post and writing ideas…").foregroundStyle(.secondary)
                     }
                 } else if let error {
                     Section {
                         Text(error).foregroundStyle(.orange)
                         Button("Try again") { Task { await run() } }
                     }
-                } else if mode == .rate {
+                } else if result != nil {
                     rating
-                } else {
                     suggestions
+                    if let r = result {
+                        Section {
+                            Button("Ask again", systemImage: "arrow.clockwise") { Task { await run() } }
+                        } footer: {
+                            Text("From \(r.date.formatted(date: .abbreviated, time: .shortened)). Asking again reads the post as it is now.")
+                        }
+                    }
                 }
             }
-            .navigationTitle(mode == .rate ? "Post strength" : "Suggestions")
+            .navigationTitle("Ask Claude")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
-        .task { await run() }
+        .task {
+            if let previous { result = previous } else if result == nil { await run() }
+        }
     }
 
-    private func first(_ k: String) -> String { answer[k]?.first ?? "" }
-
     @ViewBuilder private var rating: some View {
-        let score = Int(first("score").filter(\.isNumber)) ?? 0
+        let score = min(10, Int(first("score").filter(\.isNumber)) ?? 0)
         Section {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("\(min(10, score))").font(.system(size: 54, weight: .bold, design: .rounded))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(score)").font(.system(size: 54, weight: .bold, design: .rounded))
                     .foregroundStyle(score >= 8 ? .green : score >= 5 ? .yellow : .orange)
                 Text("/ 10").font(.title3).foregroundStyle(.secondary)
                 Spacer()
             }
             if !first("verdict").isEmpty { Text(first("verdict")) }
+        } header: {
+            Text("Post strength")
         } footer: {
-            Text(ResultsStore.shared.insights == nil ? "Rated on general know-how. It'll get sharper once What's working has read your results."
+            Text(ResultsStore.shared.insights == nil ? "Rated on general know-how. It gets sharper once What's working has read your results."
                  : "Compared with what's worked in your own results.")
         }
         if let s = answer["strength"], !s.isEmpty {
-            Section("What's working") { ForEach(s, id: \.self) { Label($0, systemImage: "checkmark.circle").foregroundStyle(.primary) } }
+            Section("What's working") { ForEach(s, id: \.self) { Label($0, systemImage: "checkmark.circle") } }
         }
         if let s = answer["improve"], !s.isEmpty {
             Section("To make it stronger") { ForEach(s, id: \.self) { Label($0, systemImage: "arrow.up.circle") } }
@@ -776,11 +804,12 @@ struct PostCoachSheet: View {
                         Text(t).font(.headline)
                         if editable {
                             Button {
-                                UIPasteboard.general.string = t
+                                if !canSetText { UIPasteboard.general.string = t }
                                 dismiss()
-                                editText(t)
+                                useText(t)
                             } label: {
-                                Label("Copy and open the clip editor", systemImage: "doc.on.doc")
+                                Label(canSetText ? "Use this text" : "Copy and open the editor",
+                                      systemImage: canSetText ? "textformat" : "doc.on.doc")
                             }
                             .font(.footnote)
                             .buttonStyle(.borderless)
@@ -789,14 +818,18 @@ struct PostCoachSheet: View {
                     .padding(.vertical, 2)
                 }
             } header: { Text("On-screen text") } footer: {
-                if editable { Text("Paste it into the text in the clip editor.") }
+                if editable {
+                    Text(canSetText ? "Opens the clip editor with this text in place. Tap Done there, then Save."
+                         : "This video's text is already part of the picture, so paste it into the editor's text.")
+                }
             }
         }
         if !first("caption").isEmpty {
             Section("Caption") {
                 Text(first("caption")).textSelection(.enabled)
                 if editable {
-                    Button(used.contains("caption") ? "Using this caption" : "Use this caption", systemImage: used.contains("caption") ? "checkmark" : "text.quote") {
+                    Button(used.contains("caption") ? "Using this caption" : "Use this caption",
+                           systemImage: used.contains("caption") ? "checkmark" : "text.quote") {
                         useCaption(first("caption")); used.insert("caption")
                     }
                     .disabled(used.contains("caption"))
@@ -807,25 +840,24 @@ struct PostCoachSheet: View {
             Section("YouTube title") {
                 Text(first("youtube_title"))
                 if editable {
-                    Button(used.contains("yt") ? "Using this title" : "Use this title", systemImage: used.contains("yt") ? "checkmark" : "play.rectangle") {
+                    Button(used.contains("yt") ? "Using this title" : "Use this title",
+                           systemImage: used.contains("yt") ? "checkmark" : "play.rectangle") {
                         useYouTubeTitle(first("youtube_title")); used.insert("yt")
                     }
                     .disabled(used.contains("yt"))
                 }
             }
         }
-        if let tips = answer["tip"], !tips.isEmpty {
-            Section("Other ways to make it better") { ForEach(tips, id: \.self) { Label($0, systemImage: "lightbulb") } }
-        }
     }
 
     private func run() async {
         loading = true
         error = nil
+        used = []
         defer { loading = false }
         let results = ResultsStore.shared
         if results.insights == nil { await results.load() }
-        var learned = ""
+        var learned: String
         if let i = results.insights {
             learned = """
             What has worked for his audience, from his own post results (\(i.postCount) posts):
@@ -843,33 +875,34 @@ struct PostCoachSheet: View {
         } else {
             learned = "There are no results from his own posts yet, so go on general know-how for music Reels and Shorts, and say so."
         }
-        let task = mode == .rate ? """
-        Rate how strong this post is likely to be, mainly for gaining followers, judged against what has worked for him. Be honest: a 10 is rare, and say plainly what would hold it back.
-        Answer with only these tags:
-        <score>a whole number from 1 to 10</score>
-        <verdict>one or two plain sentences</verdict>
-        <strength>something it does well</strength> (1 to 3 of these)
-        <improve>a specific change that would make it stronger</improve> (1 to 4 of these)
-        """ : """
-        Suggest a stronger version of this post. Use its current on-screen text, caption and notes to understand what the clip is (the tune, the moment, who's playing); keep any real facts in them, and never invent names, venues or dates (use [brackets] for anything you'd need to know).
-        On-screen text: minimal and lowercase, a few words. Caption: short and human, in the style of Danilo Pérez or Sullivan Fortner, with hashtags at the end if the current caption has them.
-        Answer with only these tags:
-        <text>an on-screen text option</text> (2 or 3 of these, best first)
-        <caption>one full caption</caption>
-        \(context.youtubeOn ? "<youtube_title>a YouTube Shorts title, under 60 characters, without hashtags</youtube_title>\n" : "")<tip>another specific thing that would make the post better (length, cover frame, timing, carousel order, collaborators…)</tip> (2 to 4 of these)
-        """
+        let ytLine = context.youtubeOn ? "<youtube_title>a YouTube Shorts title, under 60 characters, without hashtags</youtube_title>\n" : ""
         let system = """
         You are the social media coach for a jazz pianist's Instagram and YouTube Shorts.
         About him, in his words: "\(Config.profile)"
 
         \(learned)
 
-        \(task)
+        Do two things for the post below.
+        1. Rate how strong it is likely to be, mainly for gaining followers, judged against what has worked for him. Be honest: a 10 is rare. Say plainly what would hold it back.
+        2. Suggest a stronger version. Use its current on-screen text, caption and notes to understand what the clip is (the tune, the moment, who's playing). Keep the real facts in them and never invent names, venues or dates (use [brackets] for anything you'd need to know). On-screen text: minimal and lowercase, a few words. Caption: short and human, in the style of Danilo Pérez or Sullivan Fortner, with hashtags at the end if the current caption has them.
+
+        Answer with only these tags:
+        <score>a whole number from 1 to 10</score>
+        <verdict>one or two plain sentences</verdict>
+        <strength>something it does well</strength> (1 to 3 of these)
+        <improve>a specific change that would make it stronger: length, cover frame, timing, carousel order, collaborators…</improve> (2 to 4 of these)
+        <text>an on-screen text option</text> (2 or 3 of these, best first)
+        <caption>one full caption</caption>
+        \(ytLine)
         """
         do {
-            let text = try await APIClient.shared.askClaude(system: system, content: [["type": "text", "text": "The post:\n\(context.description)"]], maxTokens: 1500)
-            answer = Self.parse(text)
-            if answer.isEmpty { error = "Claude's answer couldn't be read. Try again." }
+            let text = try await APIClient.shared.askClaude(system: system, content: [["type": "text", "text": "The post:\n\(context.description)"]], maxTokens: 2000)
+            let parsed = Self.parse(text)
+            if parsed.isEmpty { error = "Claude's answer couldn't be read. Try again."; return }
+            let r = PostCoachResult(answer: parsed, date: Date())
+            result = r
+            PostCoachHistory.save(r, for: postID)
+            onAnswer(r)
         } catch {
             self.error = error.localizedDescription
         }
