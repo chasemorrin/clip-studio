@@ -424,7 +424,7 @@ app.get("/v1/results", async (c) => {
   const byItem: Record<string, any[]> = {};
   for (const m of latest) (byItem[m.item_id] ||= []).push(metricJson(m));
   const { results: comments } = await c.env.DB.prepare(
-    `SELECT c.*, i.title FROM comments c JOIN items i ON i.id = c.item_id WHERE c.user_id = ? ORDER BY c.created_at DESC LIMIT 100`
+    `SELECT c.*, i.title FROM comments c JOIN items i ON i.id = c.item_id WHERE c.user_id = ? ORDER BY c.created_at DESC LIMIT 400`
   ).bind(uid).all<CommentRow>();
   const unseen = await c.env.DB.prepare("SELECT COUNT(*) n FROM comments WHERE user_id = ? AND seen = 0").bind(uid).first<{ n: number }>();
   return c.json({

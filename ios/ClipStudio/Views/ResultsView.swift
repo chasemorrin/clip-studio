@@ -6,6 +6,8 @@ struct ResultsView: View {
     @EnvironmentObject var posts: PostsStore
     @ObservedObject private var results = ResultsStore.shared
     @State private var open: Post?
+    /// How many comments are showing; See more adds 20.
+    @State private var commentsShown = 20
 
     /// Posted posts, newest first.
     private var posted: [Post] {
@@ -38,8 +40,13 @@ struct ResultsView: View {
                     if results.unseenComments > 0 {
                         // New comments: tap to jump down to them.
                         Button {
-                            let target = results.comments.prefix(30).first(where: { !$0.seen })?.id ?? "comments"
-                            withAnimation { proxy.scrollTo(target, anchor: .top) }
+                            // Make sure the first new one is in the list, then jump to it.
+                            if let i = results.comments.firstIndex(where: { !$0.seen }), i >= commentsShown {
+                                commentsShown = (i / 20 + 1) * 20
+                            }
+                            let target = results.comments.first(where: { !$0.seen })?.id ?? "comments"
+                            // Next moment, once the extra comments are in the list.
+                            DispatchQueue.main.async { withAnimation { proxy.scrollTo(target, anchor: .top) } }
                         } label: {
                             Label("\(results.unseenComments) new", systemImage: "bubble.left.fill")
                                 .font(.subheadline.weight(.semibold))
@@ -207,9 +214,18 @@ struct ResultsView: View {
     private var commentsSection: some View {
         if !results.comments.isEmpty {
             Section {
-                ForEach(results.comments.prefix(30)) { c in
+                ForEach(results.comments.prefix(commentsShown)) { c in
                     CommentRow(comment: c, showPost: true, link: link(for: c))
                         .id(c.id)
+                }
+                if results.comments.count > commentsShown {
+                    Button {
+                        commentsShown += 20
+                    } label: {
+                        Text("See more (\(results.comments.count - commentsShown) more)")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
                 }
             } header: {
                 HStack {
