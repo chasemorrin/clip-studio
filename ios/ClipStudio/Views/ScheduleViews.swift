@@ -886,6 +886,8 @@ struct PostCoachSheet: View {
         1. Rate how strong it is likely to be, mainly for gaining followers, judged against what has worked for him. Be honest: a 10 is rare. Say plainly what would hold it back.
         2. Suggest a stronger version. Use its current on-screen text, caption and notes to understand what the clip is (the tune, the moment, who's playing). Keep the real facts in them and never invent names, venues or dates (use [brackets] for anything you'd need to know). On-screen text: minimal and lowercase, a few words. Caption: short and human, in the style of Danilo Pérez or Sullivan Fortner, with hashtags at the end if the current caption has them.
 
+        Write everything to him directly, in the second person ("you", "your clip"), never "he" or "the creator".
+
         Answer with only these tags:
         <score>a whole number from 1 to 10</score>
         <verdict>one or two plain sentences</verdict>
