@@ -653,3 +653,238 @@ struct BatchScheduleSheet: View {
         if let first { CalendarLink.shared.show(first) }
     }
 }
+
+// MARK: - Ask Claude about a post
+
+/// What Claude is told about the post being edited (including edits not saved yet).
+struct PostCoachContext {
+    var title = ""
+    var notes = ""
+    var pillar = ""
+    var caption = ""
+    var onScreenText: [String] = []
+    var youtubeOn = false
+    var youtubeTitle = ""
+    var when = Date()
+    var videos = 0
+    var photos = 0
+    var clipSeconds: Double?
+    var collaborators: [String] = []
+
+    var description: String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "EEEE MMM d, h:mm a"
+        var lines: [String] = []
+        if !title.isEmpty { lines.append("Working title: \(title)") }
+        if !pillar.isEmpty { lines.append("Content type: \(pillar)") }
+        if !notes.isEmpty { lines.append("His notes about it: \(notes)") }
+        let kind: String
+        if videos + photos > 1 {
+            kind = "Carousel of \(videos + photos) items: \(videos) video(s), \(photos) photo(s)"
+        } else {
+            kind = videos == 1 ? "A single video (Reel)" : "A single photo"
+        }
+        lines.append("Format: \(kind)")
+        if let s = clipSeconds { lines.append("Clip length: \(Int(s.rounded())) seconds") }
+        let texts = onScreenText.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let quoted = texts.map { "\u{201C}" + $0 + "\u{201D}" }
+        lines.append("On-screen text: " + (texts.isEmpty ? "(none)" : quoted.joined(separator: " / ")))
+        lines.append("Instagram caption: " + (caption.isEmpty ? "(empty)" : "\n\(caption)"))
+        lines.append("Also posting as a YouTube Short: " + (youtubeOn ? "yes, titled: " + youtubeTitle : "no"))
+        if !collaborators.isEmpty { lines.append("Collaborators invited: \(collaborators.map { "@\($0)" }.joined(separator: ", "))") }
+        lines.append("Scheduled for: \(fmt.string(from: when))")
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// The little Claude button at the bottom of Edit Post: rate the post, or suggest text and a caption.
+struct PostCoachSheet: View {
+    enum Mode: String, Identifiable {
+        case rate, suggest
+        var id: String { rawValue }
+    }
+
+    let mode: Mode
+    let context: PostCoachContext
+    let editable: Bool
+    var useCaption: (String) -> Void
+    var useYouTubeTitle: (String) -> Void
+    var editText: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var loading = true
+    @State private var error: String?
+    @State private var answer: [String: [String]] = [:]
+    @State private var used: Set<String> = []
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if loading {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(mode == .rate ? "Claude is checking this post…" : "Claude is writing ideas…").foregroundStyle(.secondary)
+                    }
+                } else if let error {
+                    Section {
+                        Text(error).foregroundStyle(.orange)
+                        Button("Try again") { Task { await run() } }
+                    }
+                } else if mode == .rate {
+                    rating
+                } else {
+                    suggestions
+                }
+            }
+            .navigationTitle(mode == .rate ? "Post strength" : "Suggestions")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .task { await run() }
+    }
+
+    private func first(_ k: String) -> String { answer[k]?.first ?? "" }
+
+    @ViewBuilder private var rating: some View {
+        let score = Int(first("score").filter(\.isNumber)) ?? 0
+        Section {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("\(min(10, score))").font(.system(size: 54, weight: .bold, design: .rounded))
+                    .foregroundStyle(score >= 8 ? .green : score >= 5 ? .yellow : .orange)
+                Text("/ 10").font(.title3).foregroundStyle(.secondary)
+                Spacer()
+            }
+            if !first("verdict").isEmpty { Text(first("verdict")) }
+        } footer: {
+            Text(ResultsStore.shared.insights == nil ? "Rated on general know-how. It'll get sharper once What's working has read your results."
+                 : "Compared with what's worked in your own results.")
+        }
+        if let s = answer["strength"], !s.isEmpty {
+            Section("What's working") { ForEach(s, id: \.self) { Label($0, systemImage: "checkmark.circle").foregroundStyle(.primary) } }
+        }
+        if let s = answer["improve"], !s.isEmpty {
+            Section("To make it stronger") { ForEach(s, id: \.self) { Label($0, systemImage: "arrow.up.circle") } }
+        }
+    }
+
+    @ViewBuilder private var suggestions: some View {
+        if let texts = answer["text"], !texts.isEmpty {
+            Section {
+                ForEach(texts, id: \.self) { t in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(t).font(.headline)
+                        if editable {
+                            Button {
+                                UIPasteboard.general.string = t
+                                dismiss()
+                                editText(t)
+                            } label: {
+                                Label("Copy and open the clip editor", systemImage: "doc.on.doc")
+                            }
+                            .font(.footnote)
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: { Text("On-screen text") } footer: {
+                if editable { Text("Paste it into the text in the clip editor.") }
+            }
+        }
+        if !first("caption").isEmpty {
+            Section("Caption") {
+                Text(first("caption")).textSelection(.enabled)
+                if editable {
+                    Button(used.contains("caption") ? "Using this caption" : "Use this caption", systemImage: used.contains("caption") ? "checkmark" : "text.quote") {
+                        useCaption(first("caption")); used.insert("caption")
+                    }
+                    .disabled(used.contains("caption"))
+                }
+            }
+        }
+        if context.youtubeOn, !first("youtube_title").isEmpty {
+            Section("YouTube title") {
+                Text(first("youtube_title"))
+                if editable {
+                    Button(used.contains("yt") ? "Using this title" : "Use this title", systemImage: used.contains("yt") ? "checkmark" : "play.rectangle") {
+                        useYouTubeTitle(first("youtube_title")); used.insert("yt")
+                    }
+                    .disabled(used.contains("yt"))
+                }
+            }
+        }
+        if let tips = answer["tip"], !tips.isEmpty {
+            Section("Other ways to make it better") { ForEach(tips, id: \.self) { Label($0, systemImage: "lightbulb") } }
+        }
+    }
+
+    private func run() async {
+        loading = true
+        error = nil
+        defer { loading = false }
+        let results = ResultsStore.shared
+        if results.insights == nil { await results.load() }
+        var learned = ""
+        if let i = results.insights {
+            learned = """
+            What has worked for his audience, from his own post results (\(i.postCount) posts):
+            Summary: \(i.summary)
+            \(i.findings.map { "- \($0.title) (\($0.strength)): \($0.detail)" }.joined(separator: "\n"))
+            On-screen text: \(i.onScreenText)
+            Captions: \(i.captions)
+            Length: \(i.length)
+            Timing: \(i.timing)
+            New followers: \(i.followers)
+            Standout posts: \(i.bestPosts.joined(separator: "; "))
+            """
+        } else if !PerformanceNotes.text.isEmpty {
+            learned = "What has worked for his audience so far: \(PerformanceNotes.text)"
+        } else {
+            learned = "There are no results from his own posts yet, so go on general know-how for music Reels and Shorts, and say so."
+        }
+        let task = mode == .rate ? """
+        Rate how strong this post is likely to be, mainly for gaining followers, judged against what has worked for him. Be honest: a 10 is rare, and say plainly what would hold it back.
+        Answer with only these tags:
+        <score>a whole number from 1 to 10</score>
+        <verdict>one or two plain sentences</verdict>
+        <strength>something it does well</strength> (1 to 3 of these)
+        <improve>a specific change that would make it stronger</improve> (1 to 4 of these)
+        """ : """
+        Suggest a stronger version of this post. Use its current on-screen text, caption and notes to understand what the clip is (the tune, the moment, who's playing); keep any real facts in them, and never invent names, venues or dates (use [brackets] for anything you'd need to know).
+        On-screen text: minimal and lowercase, a few words. Caption: short and human, in the style of Danilo Pérez or Sullivan Fortner, with hashtags at the end if the current caption has them.
+        Answer with only these tags:
+        <text>an on-screen text option</text> (2 or 3 of these, best first)
+        <caption>one full caption</caption>
+        \(context.youtubeOn ? "<youtube_title>a YouTube Shorts title, under 60 characters, without hashtags</youtube_title>\n" : "")<tip>another specific thing that would make the post better (length, cover frame, timing, carousel order, collaborators…)</tip> (2 to 4 of these)
+        """
+        let system = """
+        You are the social media coach for a jazz pianist's Instagram and YouTube Shorts.
+        About him, in his words: "\(Config.profile)"
+
+        \(learned)
+
+        \(task)
+        """
+        do {
+            let text = try await APIClient.shared.askClaude(system: system, content: [["type": "text", "text": "The post:\n\(context.description)"]], maxTokens: 1500)
+            answer = Self.parse(text)
+            if answer.isEmpty { error = "Claude's answer couldn't be read. Try again." }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Reads <tag>…</tag> pairs into lists by tag name.
+    static func parse(_ text: String) -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        guard let re = try? NSRegularExpression(pattern: "<([a-z_]+)>([\\s\\S]*?)</\\1>") else { return out }
+        let ns = text as NSString
+        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let tag = ns.substring(with: m.range(at: 1))
+            let body = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !body.isEmpty { out[tag, default: []].append(body) }
+        }
+        return out
+    }
+}

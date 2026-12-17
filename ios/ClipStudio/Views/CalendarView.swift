@@ -491,6 +491,7 @@ struct PostEditSheet: View {
     @State private var preparingItem = false
     /// The post's clip, re-edited here and not saved yet (made and uploaded when you tap Save).
     @State private var pendingClip: PendingClip?
+    @State private var coach: PostCoachSheet.Mode?
 
     private var editableFields: [String] {
         [title, caption, String(Int(when.timeIntervalSince1970 / 60)), String(autoPost), String(youtube),
@@ -710,7 +711,25 @@ struct PostEditSheet: View {
                         Text("Saves the \(current.media.count > 1 ? "photos" : current.media.first?.isVideo == true ? "video" : "photo") exactly as it will post.")
                     }
                 }
+                Section {
+                    Menu {
+                        Button("Check this post's strength", systemImage: "gauge.with.dots.needle.67percent") { coach = .rate }
+                        Button("Suggest text and caption", systemImage: "text.badge.star") { coach = .suggest }
+                    } label: {
+                        Label("Ask Claude", systemImage: "sparkles")
+                    }
+                } footer: {
+                    Text("Uses what's working in your results.")
+                }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
+            }
+            .sheet(item: $coach) { mode in
+                PostCoachSheet(mode: mode, context: coachContext, editable: current.isEditable,
+                               useCaption: { caption = $0 }, useYouTubeTitle: { youtubeTitle = $0 },
+                               editText: { _ in
+                                   // After the sheet closes: open the clip so the copied text can be pasted in.
+                                   DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { page = 0; openShownItem() }
+                               })
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Edit post")
@@ -796,6 +815,36 @@ struct PostEditSheet: View {
 }
 
 extension PostEditSheet {
+    /// The post as it stands on screen (unsaved edits included), for Ask Claude.
+    var coachContext: PostCoachContext {
+        var c = PostCoachContext()
+        c.title = title
+        c.notes = current.notes
+        c.pillar = current.pillar
+        c.caption = caption
+        c.youtubeOn = youtube
+        c.youtubeTitle = youtubeTitle
+        c.when = when
+        c.collaborators = collaborators
+        let items = entries.isEmpty ? current.media.map { PostEntry(remote: $0) } : entries
+        c.videos = items.filter(\.isVideo).count
+        c.photos = items.count - c.videos
+        var texts: [String] = []
+        if let clip = pendingClip?.clip {
+            texts.append(clip.onScreenText)
+            c.clipSeconds = clip.end - clip.start
+        } else if let plan = current.plan {
+            texts.append(plan.onScreenText)
+            c.clipSeconds = plan.end - plan.start
+        }
+        for e in items where !(e.wasFirst && !texts.isEmpty) {
+            if let t = e.local?.text { texts.append(t) }
+            if c.clipSeconds == nil, let l = e.local, l.isVideo { c.clipSeconds = l.endValue - l.startValue }
+        }
+        c.onScreenText = texts
+        return c
+    }
+
     /// The title YouTube gets: the title with the hashtags at the end (as many as fit).
     var fullYouTubeTitle: String {
         YouTubeText.title(youtubeTitle, tags: DefaultHashtags.parse(youtubeTags))
