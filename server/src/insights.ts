@@ -101,7 +101,7 @@ const SYSTEM = `You analyze a musician's short-form video results (Instagram Ree
 You get one JSON object per post: what the clip was like (length, on-screen text and how long/where it showed, caption, when it was posted, carousel or not) and its results some days after posting.
 Compare posts against this creator's own typical results, not against the internet. The creator's top goal is GAINING FOLLOWERS AND SUBSCRIBERS: weigh "follows" (Instagram followers from a photo/carousel post), "subs_gained" (YouTube subscribers from a video) and "followers_gained_next_2_days" (Instagram followers gained on the account in the two days after a reel posted; an estimate, since Instagram doesn't count follows per reel) most heavily. Then views and reach, then saves, shares, comments, watch time, % watched and skip rate (lower is better) as signs the content landed.
 Be honest about sample size: with few posts, say patterns are early. Never invent numbers; cite real ones from the data.
-Reply with only a JSON object, no other text:
+Save your answer with the save_insights tool. Its fields:
 {
   "summary": "2-3 plain sentences on the clearest patterns",
   "findings": [ { "title": "short headline", "detail": "1-2 sentences with the numbers behind it", "strength": "strong" | "some" | "early" } ],
@@ -115,33 +115,60 @@ Reply with only a JSON object, no other text:
 }
 Give 3 to 6 findings.`;
 
+const str = { type: "string" };
+/** Claude answers through this tool, so the reply always arrives as clean JSON (no stray quotes or cut-off text to parse). */
+const SAVE_TOOL = {
+  name: "save_insights",
+  description: "Save what's working for this creator.",
+  input_schema: {
+    type: "object",
+    properties: {
+      summary: str,
+      findings: { type: "array", items: { type: "object", properties: { title: str, detail: str, strength: { type: "string", enum: ["strong", "some", "early"] } }, required: ["title", "detail", "strength"] } },
+      onScreenText: str, captions: str, length: str, timing: str,
+      bestPosts: { type: "array", items: str },
+      followers: str, notesForSuggestions: str,
+    },
+    required: ["summary", "findings", "onScreenText", "captions", "length", "timing", "bestPosts", "followers", "notesForSuggestions"],
+  },
+};
+
+/** Pulls the answer out of Claude's reply: the tool call, or (as a fallback) a JSON object in plain text. */
+function readAnswer(out: any): any | null {
+  const tool = (out.content || []).find((b: any) => b.type === "tool_use" && b.name === "save_insights");
+  if (tool?.input && typeof tool.input === "object" && tool.input.summary) return tool.input;
+  const text: string = (out.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
+  const start = text.indexOf("{"), end = text.lastIndexOf("}");
+  try { return JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+}
+
 /** Asks Claude for fresh findings and saves them. */
 export async function computeInsights(env: Env, uid: string, timeZone: string) {
   const { have, need } = await readiness(env, uid);
   if (have < need) throw new HttpError(409, "not_enough", `What's working starts after ${need} posts have a few days of results (you have ${have}).`);
   // The newest 60 posts: plenty to see patterns, and keeps Claude's reply quick (well under a minute or two).
   const data = (await dataset(env, uid, timeZone)).slice(-60);
-  const res = await fetch(`${env.ANTHROPIC_BASE || "https://api.anthropic.com"}/v1/messages`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({
-      model: env.CLAUDE_MODEL,
-      max_tokens: Math.max(4000, Number(env.CLAUDE_MAX_TOKENS) || 0),
-      system: SYSTEM,
-      messages: [{ role: "user", content: `Here are ${data.length} posts:\n${JSON.stringify(data)}` }],
-    }),
-  });
-  const out: any = await res.json().catch(() => ({}));
-  if (!res.ok) throw new HttpError(502, "claude_error", res.status === 429 || res.status === 529 ? "Claude is busy right now. Try again in a minute." : "Claude couldn't read your results. Try again.");
-  const text: string = (out.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
-  console.log("insights", uid, data.length, "posts", out.stop_reason, out.usage?.output_tokens);
-  const start = text.indexOf("{"), end = text.lastIndexOf("}");
-  let body: any;
-  try {
-    body = JSON.parse(text.slice(start, end + 1));
-  } catch {
-    throw new HttpError(502, "claude_error", "Claude's answer couldn't be read. Try again.");
+  let body: any = null;
+  // One retry: a reply that comes back cut off or unreadable usually works the second time.
+  for (let attempt = 0; attempt < 2 && !body; attempt++) {
+    const res = await fetch(`${env.ANTHROPIC_BASE || "https://api.anthropic.com"}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({
+        model: env.CLAUDE_MODEL,
+        max_tokens: 8000,
+        system: SYSTEM,
+        tools: [SAVE_TOOL],
+        tool_choice: { type: "tool", name: "save_insights" },
+        messages: [{ role: "user", content: `Here are ${data.length} posts:\n${JSON.stringify(data)}` }],
+      }),
+    });
+    const out: any = await res.json().catch(() => ({}));
+    console.log("insights", uid, data.length, "posts", res.status, out.stop_reason, out.usage?.output_tokens, out.error?.message || "");
+    if (!res.ok) throw new HttpError(502, "claude_error", res.status === 429 || res.status === 529 ? "Claude is busy right now. Try again in a minute." : `Claude couldn't read your results (${out.error?.message || res.status}). Try again.`);
+    body = readAnswer(out);
   }
+  if (!body) throw new HttpError(502, "claude_error", "Claude's answer couldn't be read. Try again.");
   await env.DB.prepare(
     `INSERT INTO insights (user_id, created_at, post_count, body) VALUES (?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET created_at = excluded.created_at, post_count = excluded.post_count, body = excluded.body`
