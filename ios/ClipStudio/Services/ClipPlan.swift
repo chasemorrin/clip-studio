@@ -20,6 +20,11 @@ struct ClipPlan: Codable, Hashable {
     var textSeconds: Double?
     var textColor: String?
     var textTop: Double?
+    var textStart: Double?
+    var moreText: [TextOverlay]?
+    var spokenCaptions: [CaptionLine]?
+    var captionsOn: Bool?
+    var captionsTop: Double?
     /// Its place in Your footage on this phone, which keeps a copy of videos that aren't in Photos.
     var projectId: String?
 
@@ -39,6 +44,11 @@ struct ClipPlan: Codable, Hashable {
         textSeconds = clip.textSeconds
         textColor = clip.textColor
         textTop = clip.textTop
+        textStart = clip.textStart
+        moreText = clip.moreText
+        spokenCaptions = clip.spokenCaptions
+        captionsOn = clip.captionsOn
+        captionsTop = clip.captionsTop
     }
 
     /// The suggestion to put back in the editor.
@@ -49,6 +59,11 @@ struct ClipPlan: Codable, Hashable {
         c.textSeconds = textSeconds
         c.textColor = textColor
         c.textTop = textTop
+        c.textStart = textStart
+        c.moreText = moreText
+        c.spokenCaptions = spokenCaptions
+        c.captionsOn = captionsOn
+        c.captionsTop = captionsTop
         c.keep = true
         return c
     }
@@ -57,10 +72,7 @@ struct ClipPlan: Codable, Hashable {
     /// from its original footage (in Photos, Your footage, or the copy this phone keeps for the post).
     /// `offset`: where the file the clip was edited on starts in the original (its times are moved back to the original's).
     static func json(clip: ClipSuggestion, assetId: String?, projectId: UUID?, offset: Double = 0) -> [String: Any]? {
-        var c = clip
-        c.start += offset
-        c.end += offset
-        return ClipPlan(clip: c, assetId: assetId ?? "", projectId: projectId).json
+        return ClipPlan(clip: clip.shifted(by: offset), assetId: assetId ?? "", projectId: projectId).json
     }
 
     /// As a JSON object for the server.

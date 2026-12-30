@@ -66,7 +66,10 @@ enum ScheduleFilter: Int {
 }
 
 struct HomeView: View {
+    /// Shown as a pop-up (from the calendar or an idea): just the way to make a post, no Your footage.
+    var asSheet = false
     @EnvironmentObject var session: SessionStore
+    @Environment(\.dismiss) private var dismissSheet
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var store = ProjectStore.shared
     @ObservedObject private var ideaLink = IdeaLink.shared
@@ -96,7 +99,14 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
           Group {
-            if selected == nil {
+            if asSheet {
+                ScrollView {
+                    VStack(spacing: 18) { topSection }
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 40)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            } else if selected == nil {
                 // Everything down to "Your footage" stays put; only the footage list scrolls.
                 VStack(spacing: 0) {
                     VStack(spacing: 18) { topSection }
@@ -156,13 +166,13 @@ struct HomeView: View {
                 Task { await loadManual(picks) }
             }
             .task { await session.refreshProfile() }
-            // Shared from Photos (Share → Clip Studio).
-            .task { await importShared() }
+            // Shared from Photos (Share → Clip Studio): the Clips tab handles it, not the pop-up.
+            .task { if !asSheet { await importShared() } }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await importShared() } }
+                if phase == .active, !asSheet { Task { await importShared() } }
             }
             .onOpenURL { url in
-                if url.host() == "import" { Task { await importShared() } }
+                if url.host() == "import", !asSheet { Task { await importShared() } }
             }
         }
     }
@@ -177,6 +187,10 @@ struct HomeView: View {
                 .layoutPriority(1)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
+            if asSheet {
+                Button("Cancel") { dismissSheet() }
+                    .font(.body)
+            } else {
             // The name with the icon if it fits, otherwise just the icon.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
@@ -189,9 +203,10 @@ struct HomeView: View {
             .foregroundStyle(Theme.accent)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Clip Studio")
+            }
         }
-        .padding(.top, 6)
-        if let idea = ideaLink.idea {
+        .padding(.top, asSheet ? 16 : 6)
+        if asSheet, let idea = ideaLink.idea {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "lightbulb.fill").foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 2) {
@@ -199,12 +214,11 @@ struct HomeView: View {
                     Text(idea.title.isEmpty ? "Untitled idea" : idea.title).font(.subheadline.weight(.semibold))
                 }
                 Spacer()
-                Button("Cancel") { ideaLink.finish() }.font(.subheadline)
             }
             .padding(12)
             .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
         }
-        if let day = ideaLink.plannedDay {
+        if asSheet, let day = ideaLink.plannedDay {
             HStack(spacing: 10) {
                 Image(systemName: "calendar").foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 2) {
@@ -212,7 +226,6 @@ struct HomeView: View {
                     Text(day.formatted(.dateTime.weekday(.wide).month(.wide).day())).font(.subheadline.weight(.semibold))
                 }
                 Spacer()
-                Button("Cancel") { ideaLink.plannedDay = nil }.font(.subheadline)
             }
             .padding(12)
             .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
@@ -280,7 +293,7 @@ struct HomeView: View {
         if let error {
             Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
         }
-        if !store.projects.isEmpty { savedHeader }
+        if !store.projects.isEmpty && !asSheet { savedHeader }
     }
 
     /// Picks up videos/photos shared from Photos. One video goes in the preview so you can choose

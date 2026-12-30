@@ -44,6 +44,7 @@ targets:
         ServerURL: https://clip-studio.chasemorrin.workers.dev
         NSPhotoLibraryUsageDescription: Clip Studio opens the videos you choose so it can find clips in them.
         NSPhotoLibraryAddUsageDescription: Clip Studio saves the clips you make to your photo library.
+        NSSpeechRecognitionUsageDescription: Clip Studio listens to your clip's audio to write captions for what's said.
         CFBundleURLTypes:
           - CFBundleURLName: com.chasemorrin.clipstudio
             CFBundleURLSchemes: [clipstudio]

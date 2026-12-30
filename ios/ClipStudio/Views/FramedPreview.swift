@@ -44,6 +44,8 @@ struct FramedPreview: View {
     var image: UIImage? = nil
     /// False for a preview that only shows (no pinch or drag), e.g. inside a swipeable pager.
     var interactive = true
+    /// More on-screen text and captions, each shown while it's on (and draggable when it can move).
+    var extras: [PreviewOverlay] = []
     var onTap: () -> Void = {}
 
     @State private var pinchBase: Framing?
@@ -98,6 +100,9 @@ struct FramedPreview: View {
                                   y: (CGFloat(top) - ClipRenderer.textPad + image.size.height / 2) * k)
                         .transition(.opacity)
                         .animation(.easeOut(duration: 0.15), value: movingText)
+                }
+                ForEach(extras) { o in
+                    OverlayTextView(overlay: o, canvas: canvas, k: k)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -160,6 +165,81 @@ struct FramedPreview: View {
                 liveTop = nil
                 textBase = nil
                 movingText = false
+            }
+    }
+}
+
+/// More on-screen text or a caption line in the preview.
+struct PreviewOverlay: Identifiable {
+    let id: String
+    let text: TimedText
+    /// It's on at the playhead's moment.
+    var visible: Bool
+    /// Hold and drag to move it (output pixels from the top); nil = it stays put.
+    var move: ((Double) -> Void)? = nil
+}
+
+/// One piece of extra text, drawn like the export, with hold-and-drag to move it up or down.
+struct OverlayTextView: View {
+    let overlay: PreviewOverlay
+    let canvas: CGSize
+    /// Screen points per output pixel.
+    let k: CGFloat
+    @State private var moving = false
+    @State private var base: Double?
+    @State private var liveTop: Double?
+
+    var body: some View {
+        if overlay.visible || moving, let image = overlay.text.image {
+            let top = liveTop ?? overlay.text.top
+            let y = (CGFloat(top) - ClipRenderer.textPad + image.size.height / 2) * k
+            ZStack {
+                LinearGradient(stops: ClipRenderer.bandStops.map {
+                    Gradient.Stop(color: Color(ClipRenderer.bandColor(for: overlay.text.color)).opacity($0.alpha), location: $0.location)
+                }, startPoint: .top, endPoint: .bottom)
+                    .frame(width: canvas.width * k, height: ClipRenderer.bandHeight(for: image.size.height) * k)
+                    .position(x: canvas.width / 2 * k, y: y)
+                    .allowsHitTesting(false)
+                Image(uiImage: image)
+                    .resizable()
+                    .frame(width: image.size.width * k, height: image.size.height * k)
+                    .scaleEffect(moving ? 1.06 : 1)
+                    .background {
+                        if moving {
+                            RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(drag(imageHeight: image.size.height), including: overlay.move == nil ? .none : .all)
+                    .position(x: canvas.width / 2 * k, y: y)
+            }
+            .transition(.opacity)
+            .animation(.easeOut(duration: 0.15), value: moving)
+        }
+    }
+
+    private func drag(imageHeight: CGFloat) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.3)
+            .onEnded { _ in
+                moving = true
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .onChanged { value in
+                guard case .second(true, let d?) = value else { return }
+                let b = base ?? overlay.text.top
+                if base == nil { base = b }
+                let lowest = Double(canvas.height - imageHeight + ClipRenderer.textPad - 40)
+                let highest = Double(ClipRenderer.textPad + 40)
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { liveTop = min(max(b + Double(d.translation.height / k), highest), lowest) }
+            }
+            .onEnded { _ in
+                if let liveTop { overlay.move?(liveTop) }
+                liveTop = nil
+                base = nil
+                moving = false
             }
     }
 }

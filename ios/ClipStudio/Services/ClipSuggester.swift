@@ -37,6 +37,48 @@ struct ClipSuggestion: Identifiable, Hashable {
     var carouselFraming: Framing? = nil
     /// Where the text sits in the 4:5 frame (nil = the same spot as in the Reel, scaled).
     var carouselTextTopSet: Double? = nil
+    /// When the on-screen text comes up, in seconds into the clip (nil = 0.3).
+    var textStart: Double? = nil
+    var textStartValue: Double { min(max(0, textStart ?? 0.3), max(0, length - 0.5)) }
+    /// More on-screen text, each with its own times. Times are in the original video, so trimming keeps them in step.
+    var moreText: [TextOverlay]? = nil
+    /// Captions for what's said (times in the original video), and whether they show.
+    var spokenCaptions: [CaptionLine]? = nil
+    var captionsOn: Bool? = nil
+    /// Where the captions sit, in output pixels from the top (nil = low in the frame).
+    var captionsTop: Double? = nil
+    var captionsTopValue: Double { captionsTop ?? Double(ClipRenderer.captionTop) }
+    var showsCaptions: Bool { captionsOn == true && !(spokenCaptions ?? []).isEmpty }
+
+    /// The same clip with every time moved (start, end, more text and captions), e.g. onto another copy of the video.
+    func shifted(by d: Double) -> ClipSuggestion {
+        var c = self
+        c.start += d
+        c.end += d
+        c.moreText = moreText?.map { var t = $0; t.start += d; t.end += d; return t }
+        c.spokenCaptions = spokenCaptions?.map { var l = $0; l.start += d; l.end += d; return l }
+        return c
+    }
+
+    /// The more text and captions as they fall in this clip (seconds into it), sized for the frame.
+    /// The first on-screen text isn't included: it has its own settings.
+    func timedExtras(canvas: CGSize = ClipRenderer.renderSize) -> [TimedText] {
+        let k = Double(canvas.height / ClipRenderer.renderSize.height)
+        var out: [TimedText] = []
+        for t in moreText ?? [] {
+            let s = max(0, t.start - start), e = min(length, t.end - start)
+            guard e - s >= 0.3, !t.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            out.append(TimedText(text: t.text, color: t.colorChoice.uiColor, top: t.topValue * k, start: s, end: e, caption: false))
+        }
+        if showsCaptions {
+            for l in spokenCaptions ?? [] {
+                let s = max(0, l.start - start), e = min(length, l.end - start)
+                guard e - s >= 0.15, !l.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                out.append(TimedText(text: l.text, color: .white, top: captionsTopValue * k, start: s, end: e, caption: true))
+            }
+        }
+        return out
+    }
 
     func carouselFramingValue(source: CGSize) -> Framing {
         if let carouselFraming { return carouselFraming }
@@ -96,6 +138,51 @@ enum TextColorChoice: String, CaseIterable, Identifiable {
 extension ClipSuggestion: Codable {
     enum CodingKeys: String, CodingKey {
         case id, start, end, title, why, onScreenText, caption, hashtags, keep, fromClaude, framing, scheduledFor, youtubeTitle, youtubeHashtags, extras, textSeconds, textColor, textTop, carouselFraming, carouselTextTopSet, coverSeconds
+        case textStart, moreText, spokenCaptions, captionsOn, captionsTop
+    }
+}
+
+/// Another on-screen text, shown between its own start and end (seconds in the original video).
+struct TextOverlay: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var text = ""
+    var start: Double
+    var end: Double
+    var color: String? = nil
+    /// Output pixels from the top (nil = a little below the first text's usual spot).
+    var top: Double? = nil
+    var colorChoice: TextColorChoice { color.flatMap(TextColorChoice.init(rawValue:)) ?? TextDefaults.color }
+    var topValue: Double { top ?? Double(ClipRenderer.textTop + 230) }
+}
+
+/// One line of captions for what's said (seconds in the original video).
+struct CaptionLine: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var text: String
+    var start: Double
+    var end: Double
+}
+
+/// A piece of text over the video, in seconds into the clip: more on-screen text, or a caption line.
+struct TimedText: Hashable {
+    var text: String
+    var color: UIColor
+    var top: Double
+    var start: Double
+    var end: Double
+    /// Caption style: smaller, quick to come and go.
+    var caption: Bool
+
+    var image: UIImage? {
+        caption ? ClipRenderer.textImage(text, color: color, size: ClipRenderer.captionSize, maxLines: 2)
+                : ClipRenderer.textImage(text, color: color)
+    }
+    /// Its opacity at a moment: a 0.5 s fade in and out (0.1 s for captions).
+    func alpha(at t: Double) -> Double {
+        if t < start || t > end { return 0 }
+        let f = min(caption ? 0.1 : 0.5, (end - start) / 3)
+        guard f > 0 else { return 1 }
+        return min(1, (t - start) / f, (end - t) / f)
     }
 }
 

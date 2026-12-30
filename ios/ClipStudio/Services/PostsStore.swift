@@ -742,14 +742,44 @@ final class InstagramConnector: NSObject, ASWebAuthenticationPresentationContext
 final class IdeaLink: ObservableObject {
     static let shared = IdeaLink()
     @Published private(set) var idea: Post?
-    /// Asks the app to switch to the Clips tab.
+    /// Asks the app to switch to the Clips tab (something shared from Photos).
     @Published var openClips = false
+    /// Shows "Make a post" as a pop-up over the screen you're on (Calendar → + → Add a clip, or an idea's Add media).
+    @Published var showMaker = false
+    /// The pop-up closed because the post was scheduled (so the idea and day stay until it's made).
+    var makerFinished = false
     /// Calendar → + → Add a clip: the day the new post should go on.
     @Published var plannedDay: Date?
 
     func startClip(on day: Date) {
+        idea = nil
         plannedDay = day
-        openClips = true
+        presentMaker()
+    }
+
+    /// After a short wait, so a screen that's closing (like an idea) is gone first.
+    private func presentMaker() {
+        makerFinished = false
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            showMaker = true
+        }
+    }
+
+    /// A post was scheduled from the pop-up: close it (the post is made in the background).
+    func makerScheduled() {
+        guard showMaker else { return }
+        makerFinished = true
+        showMaker = false
+    }
+
+    /// The pop-up was closed: without scheduling, forget the idea and day.
+    func makerClosed() {
+        if !makerFinished {
+            finish()
+            plannedDay = nil
+        }
+        makerFinished = false
     }
 
     /// The posting time on the planned day (your usual time, or an hour from now if that's passed).
@@ -768,7 +798,8 @@ final class IdeaLink: ObservableObject {
         Self.brief = "\(idea.title)\n\(idea.notes)"
         Self.caption = idea.caption.isEmpty ? nil : idea.caption
         Self.title = idea.title.isEmpty ? nil : idea.title
-        openClips = true
+        plannedDay = nil
+        presentMaker()
     }
 
     func finish() {

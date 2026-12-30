@@ -1281,14 +1281,14 @@ enum PostCarouselSave {
               let n = try? await track.load(.naturalSize), let t = try? await track.load(.preferredTransform) else { return nil }
         let r = CGRect(origin: .zero, size: n).applying(t)
         let source = CGSize(width: abs(r.width), height: abs(r.height))
-        var clip = plan.suggestion
-        clip.start -= found.offset
-        clip.end -= found.offset
+        let clip = plan.suggestion.shifted(by: -found.offset)
         report("Making the clip at 4:5…", 0)
         return try await ClipRenderer.render(source: found.url, start: clip.start, end: clip.end, text: clip.onScreenText,
                                              framing: clip.carouselFramingValue(source: source),
                                              textSeconds: clip.textDuration, textColor: clip.textColorChoice.uiColor,
-                                             textTop: clip.carouselTextTop, canvas: ClipRenderer.carouselSize) { p in
+                                             textTop: clip.carouselTextTop, canvas: ClipRenderer.carouselSize,
+                                             textStart: clip.textStartValue,
+                                             extras: clip.timedExtras(canvas: ClipRenderer.carouselSize)) { p in
             report("Making the clip at 4:5…", p)
         }
     }

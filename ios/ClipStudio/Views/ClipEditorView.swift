@@ -104,6 +104,9 @@ struct ClipEditorView: View {
     @State private var saved = false
 
     @State private var showSchedule = false
+    @State private var captioning = false
+    @State private var captionError: String?
+    @State private var showCaptionLines = false
     @State private var hashtagText = ""
     @State private var youtubeTagText = ""
 
@@ -132,7 +135,7 @@ struct ClipEditorView: View {
                               text: clip.onScreenText, textColor: clip.textColorChoice.uiColor, showText: showsTextNow,
                               textTop: Binding(get: { clip.textTopValue },
                                                set: { clip.textTop = $0; output = nil; saved = false }),
-                              canvas: canvas, onTap: { looper.togglePlay() })
+                              canvas: canvas, extras: previewExtras, onTap: { looper.togglePlay() })
                     .frame(maxHeight: 460)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -197,19 +200,29 @@ struct ClipEditorView: View {
                     }
                     TextField("Leave empty for no text", text: $clip.onScreenText)
                         .textFieldStyle(.roundedBorder)
-                    HStack(spacing: 4) {
-                        Text((clip.textSeconds ?? TextDefaults.seconds) == 0 ? "Shows for" : "Shows for the first")
-                        TextSecondsMenu(seconds: clip.textSeconds) { s in
-                            clip.textSeconds = s; output = nil; saved = false
+                    if carouselItem {
+                        HStack(spacing: 4) {
+                            Text((clip.textSeconds ?? TextDefaults.seconds) == 0 ? "Shows for" : "Shows for the first")
+                            TextSecondsMenu(seconds: clip.textSeconds) { s in
+                                clip.textSeconds = s; output = nil; saved = false
+                            }
+                            .equatable()
+                            Text(".")
                         }
-                        .equatable()
-                        Text(".")
+                        .font(.caption).foregroundStyle(.secondary)
+                    } else if !clip.onScreenText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        TextTimingBar(length: clip.length, start: mainTextStart, end: mainTextEnd,
+                                      playhead: looper.currentTime - clip.start) { t in looper.seek(to: clip.start + t) }
                     }
-                    .font(.caption).foregroundStyle(.secondary)
-                    if !clip.onScreenText.trimmingCharacters(in: .whitespaces).isEmpty {
-                        Text("To move it, hold the text in the preview and drag it up or down.")
+                    if !clip.onScreenText.trimmingCharacters(in: .whitespaces).isEmpty || !(clip.moreText ?? []).isEmpty {
+                        Text("To move text, hold it in the preview and drag it up or down.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                }
+
+                if !carouselItem {
+                    moreTextSection
+                    captionsSection
                 }
 
                 if showsCover && !carouselItem && clip.carousel.isEmpty {
@@ -295,6 +308,197 @@ struct ClipEditorView: View {
         .sheet(isPresented: $showSchedule) { ScheduleSheet(clip: $clip, analysis: analysis).withJobBanner() }
     }
 
+    // MARK: More text and captions
+
+    /// The first text's times, as a bar: start (nil = 0.3 s) and end (textSeconds; 0 = to the end of the clip).
+    private var mainTextStart: Binding<Double> {
+        Binding(get: { clip.textStartValue }, set: { clip.textStart = $0; output = nil; saved = false })
+    }
+    private var mainTextEnd: Binding<Double> {
+        Binding(get: { clip.textDuration },
+                set: { e in clip.textSeconds = e >= clip.length - 0.05 ? 0 : e; output = nil; saved = false })
+    }
+
+    /// The playhead, in seconds into the clip.
+    private var now: Double { looper.currentTime - clip.start }
+
+    /// More text and captions in the preview, each shown while it's on; hold and drag to move.
+    private var previewExtras: [PreviewOverlay] {
+        guard !carouselItem else { return [] }
+        var out: [PreviewOverlay] = []
+        for t in clip.moreText ?? [] {
+            let s = t.start - clip.start, e = t.end - clip.start
+            guard !t.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let timed = TimedText(text: t.text, color: t.colorChoice.uiColor, top: t.topValue, start: s, end: e, caption: false)
+            let id = t.id
+            out.append(PreviewOverlay(id: id.uuidString, text: timed, visible: timed.alpha(at: now) > 0) { top in
+                updateMore(id) { $0.top = top }
+            })
+        }
+        if clip.showsCaptions, let line = (clip.spokenCaptions ?? []).first(where: { $0.start - clip.start <= now && now <= $0.end - clip.start }) {
+            let timed = TimedText(text: line.text, color: .white, top: clip.captionsTopValue,
+                                  start: line.start - clip.start, end: line.end - clip.start, caption: true)
+            out.append(PreviewOverlay(id: "caption", text: timed, visible: true) { top in
+                clip.captionsTop = top; output = nil; saved = false
+            })
+        }
+        return out
+    }
+
+    private func updateMore(_ id: UUID, _ change: (inout TextOverlay) -> Void) {
+        guard var list = clip.moreText, let i = list.firstIndex(where: { $0.id == id }) else { return }
+        change(&list[i])
+        clip.moreText = list
+        output = nil
+        saved = false
+    }
+
+    /// More on-screen text: each with its own words, color and times. The yellow + adds another.
+    @ViewBuilder
+    private var moreTextSection: some View {
+        ForEach(Array((clip.moreText ?? []).enumerated()), id: \.element.id) { i, t in
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("More text \(i + 1)").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    TextColorMenu(color: t.colorChoice) { c in updateMore(t.id) { $0.color = c.rawValue } }
+                        .equatable()
+                    Button(role: .destructive) {
+                        clip.moreText?.removeAll { $0.id == t.id }
+                        if clip.moreText?.isEmpty == true { clip.moreText = nil }
+                        output = nil; saved = false
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove this text")
+                }
+                TextField("Text", text: Binding(get: { t.text }, set: { v in updateMore(t.id) { $0.text = v } }))
+                    .textFieldStyle(.roundedBorder)
+                TextTimingBar(length: clip.length,
+                              start: Binding(get: { t.start - clip.start }, set: { v in updateMore(t.id) { $0.start = clip.start + v } }),
+                              end: Binding(get: { t.end - clip.start }, set: { v in updateMore(t.id) { $0.end = clip.start + v } }),
+                              playhead: now) { s in looper.seek(to: clip.start + s) }
+            }
+        }
+        Button {
+            addMoreText()
+        } label: {
+            Label("Add more text", systemImage: "plus.circle.fill")
+                .font(.subheadline.weight(.semibold))
+        }
+        .tint(Theme.accent)
+        .buttonStyle(.borderless)
+    }
+
+    /// A new text at the playhead (or after the first text), on for 3 seconds.
+    private func addMoreText() {
+        var at = now
+        if at < 0.2 || at > clip.length - 0.5 {
+            at = clip.onScreenText.trimmingCharacters(in: .whitespaces).isEmpty ? 0.3 : min(clip.textDuration, clip.length - 1)
+        }
+        let s = max(0, min(at, clip.length - 0.5))
+        let e = min(clip.length, s + 3)
+        var list = clip.moreText ?? []
+        // Stack new ones a little lower so they don't land on top of each other.
+        let top = Double(ClipRenderer.textTop + 230) + Double(list.count % 3) * 180
+        list.append(TextOverlay(start: clip.start + s, end: clip.start + e, color: clip.textColor, top: top))
+        clip.moreText = list
+        output = nil
+        saved = false
+    }
+
+    /// Captions for what's said, written on the phone from the clip's audio.
+    @ViewBuilder
+    private var captionsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Captions for speaking").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                if !(clip.spokenCaptions ?? []).isEmpty {
+                    Toggle("Show", isOn: Binding(get: { clip.captionsOn == true },
+                                                 set: { clip.captionsOn = $0; output = nil; saved = false }))
+                        .labelsHidden()
+                        .tint(Theme.accent)
+                }
+            }
+            if captioning {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Listening to the clip…").font(.caption).foregroundStyle(.secondary)
+                }
+            } else if let lines = clip.spokenCaptions, !lines.isEmpty {
+                let inClip = lines.filter { $0.end > clip.start && $0.start < clip.end }
+                Text(clip.captionsOn == true
+                     ? "\(inClip.count) line\(inClip.count == 1 ? "" : "s") show as the words are said. Hold a caption in the preview to move it."
+                     : "Captions are off.")
+                    .font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup("Edit the words", isExpanded: $showCaptionLines) {
+                    ForEach(inClip) { line in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Button(timecode(max(0, line.start - clip.start), tenths: true)) {
+                                looper.seek(to: max(clip.start, line.start))
+                            }
+                            .font(.caption.monospacedDigit())
+                            .buttonStyle(.borderless)
+                            TextField("Caption", text: Binding(get: { line.text }, set: { v in updateLine(line.id) { $0.text = v } }),
+                                      axis: .vertical)
+                                .font(.subheadline)
+                            Button(role: .destructive) {
+                                clip.spokenCaptions?.removeAll { $0.id == line.id }
+                                output = nil; saved = false
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                .font(.subheadline)
+                Button("Listen again") { Task { await makeCaptions() } }
+                    .font(.caption)
+            } else {
+                Button {
+                    Task { await makeCaptions() }
+                } label: {
+                    Label("Write captions from the audio", systemImage: "captions.bubble")
+                }
+                .buttonStyle(.bordered)
+                Text("Your phone listens to the clip and writes what's said, timed to the words. Nothing is sent anywhere.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let captionError {
+                Text(captionError).font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func updateLine(_ id: UUID, _ change: (inout CaptionLine) -> Void) {
+        guard var list = clip.spokenCaptions, let i = list.firstIndex(where: { $0.id == id }) else { return }
+        change(&list[i])
+        clip.spokenCaptions = list
+        output = nil
+        saved = false
+    }
+
+    private func makeCaptions() async {
+        captioning = true
+        captionError = nil
+        defer { captioning = false }
+        do {
+            let lines = try await SpeechCaptions.make(url: analysis.url, start: clip.start, end: clip.end)
+            // Keep any lines outside this trim from before (they were written for the rest of the video).
+            let others = (clip.spokenCaptions ?? []).filter { $0.end <= clip.start || $0.start >= clip.end }
+            clip.spokenCaptions = (others + lines).sorted { $0.start < $1.start }
+            clip.captionsOn = true
+            showCaptionLines = false
+            output = nil
+            saved = false
+        } catch {
+            captionError = error.localizedDescription
+        }
+    }
+
     /// Editing a clip that's already a post: only the video itself (length, text, framing) changes here.
     private var reEditing: Bool { onSaveToPost != nil || onSaveLater != nil }
     /// The output frame: vertical, or 4:5 for a carousel item.
@@ -378,16 +582,23 @@ struct ClipEditorView: View {
         var top: Double?
         var framing: Framing
         var cover: Double?
+        var textStart: Double?
+        var more: [TextOverlay]?
+        var captions: [CaptionLine]?
+        var captionsOn: Bool?
+        var captionsTop: Double?
     }
     private var look: Look {
         Look(start: clip.start, end: clip.end, text: clip.onScreenText, seconds: clip.textSeconds,
-             color: clip.textColor, top: clip.textTop, framing: framingBinding.wrappedValue, cover: clip.coverSeconds)
+             color: clip.textColor, top: clip.textTop, framing: framingBinding.wrappedValue, cover: clip.coverSeconds,
+             textStart: clip.textStart, more: clip.moreText, captions: clip.spokenCaptions,
+             captionsOn: clip.captionsOn, captionsTop: clip.captionsTop)
     }
     private var lookChanged: Bool { originalLook.map { $0 != look } ?? false }
 
     private var showsTextNow: Bool {
         let t = looper.currentTime - clip.start
-        return t >= 0.3 && t <= clip.textDuration
+        return t >= (carouselItem ? 0.3 : clip.textStartValue) && t <= clip.textDuration
     }
 
     /// A colored dot as an image, so menus show the real color instead of the app's tint.
@@ -530,7 +741,9 @@ struct ClipEditorView: View {
                                                    framing: framingBinding.wrappedValue,
                                                    textSeconds: clip.textDuration,
                                                    textColor: clip.textColorChoice.uiColor,
-                                                   textTop: clip.textTopValue) { p in
+                                                   textTop: clip.textTopValue,
+                                                   textStart: clip.textStartValue,
+                                                   extras: clip.timedExtras(canvas: canvas)) { p in
                 Task { @MainActor in renderProgress = p }
             }
         } catch {
@@ -732,5 +945,82 @@ struct TextColorMenu: View, Equatable {
             .background(Color.gray.opacity(color == .black ? 0.45 : 0.15), in: Capsule())
         }
         .accessibilityLabel("Text color, \(color.name)")
+    }
+}
+
+/// When a piece of text shows: a bar the length of the clip with its stretch in yellow. Drag either end,
+/// or play the clip and tap "Start here" / "End here" to line it up with the music.
+struct TextTimingBar: View {
+    let length: Double
+    @Binding var start: Double
+    @Binding var end: Double
+    /// Seconds into the clip.
+    let playhead: Double
+    var onSeek: (Double) -> Void = { _ in }
+    @State private var dragging: Int?
+
+    private let minimum = 0.5
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                let w = max(1, geo.size.width - 24)
+                let x = { (t: Double) in 12 + CGFloat(min(max(t / max(length, 0.1), 0), 1)) * w }
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.25)).frame(height: 6)
+                        .padding(.horizontal, 12)
+                    Capsule().fill(Theme.accent)
+                        .frame(width: max(4, x(end) - x(start)), height: 6)
+                        .offset(x: x(start))
+                    // Where the clip is playing.
+                    Rectangle().fill(Color.primary.opacity(0.7))
+                        .frame(width: 2, height: 18)
+                        .offset(x: x(playhead) - 1)
+                        .opacity(playhead >= 0 && playhead <= length ? 1 : 0)
+                    handle(at: x(start), active: dragging == 0)
+                    handle(at: x(end), active: dragging == 1)
+                }
+                .frame(height: 30)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { g in
+                            let t = Double((g.location.x - 12) / w) * length
+                            if dragging == nil {
+                                dragging = abs(g.startLocation.x - x(start)) <= abs(g.startLocation.x - x(end)) ? 0 : 1
+                            }
+                            if dragging == 0 {
+                                start = min(max(0, t), end - minimum)
+                            } else {
+                                end = max(min(length, t), start + minimum)
+                            }
+                        }
+                        .onEnded { _ in
+                            if let d = dragging { onSeek(d == 0 ? start : max(start, end - 1.5)) }
+                            dragging = nil
+                        }
+                )
+            }
+            .frame(height: 30)
+            HStack(spacing: 8) {
+                Text("\(timecode(start, tenths: true)) – \(timecode(end, tenths: true))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                Button("Start here") { start = min(max(0, playhead), end - minimum) }
+                Button("End here") { end = max(min(length, playhead), start + minimum) }
+            }
+            .font(.caption)
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+    }
+
+    private func handle(at x: CGFloat, active: Bool) -> some View {
+        Circle()
+            .fill(Color.white)
+            .overlay(Circle().stroke(Theme.accent, lineWidth: 3))
+            .frame(width: active ? 24 : 20, height: active ? 24 : 20)
+            .shadow(radius: 1)
+            .offset(x: x - (active ? 12 : 10))
     }
 }

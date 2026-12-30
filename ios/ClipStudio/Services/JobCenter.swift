@@ -188,7 +188,11 @@ final class JobCenter: ObservableObject {
 final class CalendarLink: ObservableObject {
     static let shared = CalendarLink()
     @Published var showDay: Date?
-    func show(_ day: Date) { showDay = day }
+    func show(_ day: Date) {
+        showDay = day
+        // Scheduled from the "Make a post" pop-up: close it, back to the calendar.
+        IdeaLink.shared.makerScheduled()
+    }
 }
 
 extension View {

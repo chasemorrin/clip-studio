@@ -151,29 +151,24 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     /// Source pixels to the output frame, top-left origin (as AVFoundation's layer transforms).
     let transform: CGAffineTransform
     let canvas: CGSize
-    /// The text and its band over the whole frame, and how long it shows.
-    let overlay: CIImage?
-    let overlaySeconds: Double
+    /// Each piece of text (with its band) over the whole frame, and when it shows.
+    let overlays: [(image: CIImage, text: TimedText)]
 
     init(timeRange: CMTimeRange, trackID: CMPersistentTrackID, transform: CGAffineTransform, canvas: CGSize,
-         overlay: CGImage?, overlaySeconds: Double) {
+         overlays: [TimedOverlay]) {
         self.timeRange = timeRange
         self.trackID = trackID
         self.requiredSourceTrackIDs = [NSNumber(value: trackID)]
         self.transform = transform
         self.canvas = canvas
-        self.overlay = overlay.map { CIImage(cgImage: $0) }
-        self.overlaySeconds = overlaySeconds
+        self.overlays = overlays.map { (image: CIImage(cgImage: $0.image), text: $0.text) }
     }
+}
 
-    /// The text's opacity at a moment: 0.3 s wait, 0.5 s fade in, hold, 0.5 s fade out (as in the preview).
-    func overlayAlpha(at t: Double) -> Double {
-        let total = max(overlaySeconds, 1.5)
-        if t < 0.3 || t > total { return 0 }
-        if t < 0.8 { return (t - 0.3) / 0.5 }
-        if t > total - 0.5 { return max(0, (total - t) / 0.5) }
-        return 1
-    }
+/// A piece of text drawn over the frame, with its times.
+struct TimedOverlay {
+    let image: CGImage
+    let text: TimedText
 }
 
 final class FrameCompositor: NSObject, AVVideoCompositing {
@@ -201,8 +196,8 @@ final class FrameCompositor: NSObject, AVVideoCompositing {
             .transformed(by: toTop.concatenating(instruction.transform).concatenating(toBottom), highQualityDownsample: true)
             .composited(over: CIImage(color: .black).cropped(to: frameRect))
         let t = request.compositionTime.seconds - instruction.timeRange.start.seconds
-        if let overlay = instruction.overlay {
-            let alpha = instruction.overlayAlpha(at: t)
+        for (overlay, text) in instruction.overlays {
+            let alpha = text.alpha(at: t)
             if alpha > 0 {
                 let faded = overlay.applyingFilter("CIColorMatrix", parameters: [
                     "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(alpha)),

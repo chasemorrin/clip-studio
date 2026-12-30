@@ -519,7 +519,9 @@ struct PostEditSheet: View {
                 return PreviewSpec(source: .local(p.analysis.url), isVideo: true, start: c.start, end: c.end,
                                    framing: carousel ? c.carouselFramingValue(source: src) : (c.framing ?? Framing.automatic(for: src)),
                                    sourceWidth: src.width, sourceHeight: src.height, text: c.onScreenText, textColor: c.textColor,
-                                   textTop: carousel ? c.carouselTextTop : c.textTopValue, textSeconds: c.textDuration, tall: !carousel)
+                                   textTop: carousel ? c.carouselTextTop : c.textTopValue, textSeconds: c.textDuration, tall: !carousel,
+                                   textStart: c.textStartValue,
+                                   extras: c.timedExtras(canvas: carousel ? Framing.carousel : Framing.canvas))
             }
             if let l = e.local {
                 let src = l.sourceSize
@@ -1440,8 +1442,10 @@ struct ClipReeditView: View {
                 a.sourceOffset = offset
                 if offset > 0, usingOriginal {
                     // Kept footage starts partway into the original: the clip's times move with it.
-                    clip.start = max(0, clip.start - offset)
-                    clip.end = max(clip.start + 1, clip.end - offset)
+                    let end = clip.end
+                    clip = clip.shifted(by: -offset)
+                    clip.start = max(0, clip.start)
+                    clip.end = max(clip.start + 1, end - offset)
                 }
                 if plan == nil || !usingOriginal {
                     // The scheduled video already has its trim, text and framing baked in.
@@ -1450,6 +1454,10 @@ struct ClipReeditView: View {
                     clip.onScreenText = ""
                     clip.framing = Framing(zoom: 1)
                     clip.textTop = nil
+                    clip.textStart = nil
+                    clip.moreText = nil
+                    clip.spokenCaptions = nil
+                    clip.captionsOn = nil
                 } else {
                     clip.end = min(clip.end, a.duration)
                 }
@@ -1480,6 +1488,9 @@ struct PreviewSpec: Hashable {
     var textSeconds: Double = 0
     /// The vertical Reels shape; otherwise the carousel's 4:5.
     var tall = false
+    /// When the first text comes up, and any more text and captions (seconds into the clip).
+    var textStart: Double = 0.3
+    var extras: [TimedText] = []
 
     var canvas: CGSize { tall ? Framing.canvas : Framing.carousel }
     var sourceSize: CGSize { CGSize(width: sourceWidth, height: sourceHeight) }
@@ -1648,7 +1659,11 @@ struct ClockedFramedPreview: View {
     var body: some View {
         FramedPreview(player: player, source: spec.sourceSize, framing: .constant(framing),
                       text: spec.text, textColor: spec.color,
-                      showText: clock.time >= 0.3 && (spec.textSeconds <= 0 || clock.time <= spec.textSeconds),
-                      textTop: nil, canvas: spec.canvas, interactive: false, onTap: onTap)
+                      showText: clock.time >= spec.textStart && (spec.textSeconds <= 0 || clock.time <= spec.textSeconds),
+                      textTop: nil, canvas: spec.canvas, interactive: false,
+                      extras: spec.extras.enumerated().map { i, t in
+                          PreviewOverlay(id: "\(i)", text: t, visible: t.alpha(at: clock.time) > 0)
+                      },
+                      onTap: onTap)
     }
 }

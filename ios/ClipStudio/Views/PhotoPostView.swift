@@ -296,6 +296,7 @@ struct PhotoPostView: View {
                                             media: media, at: at, autoPost: postNow || (autoPost && instagramConnected))
             if postNow { try await posts.postNow(id: id) } else { await posts.pushBackAfterScheduling(pushBack, day: at, newID: id) }
             finished = postNow ? "Posting to Instagram now" : "Scheduled for \(at.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))"
+            IdeaLink.shared.makerScheduled()
         } catch {
             self.error = error.localizedDescription
         }

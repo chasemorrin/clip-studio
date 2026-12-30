@@ -73,9 +73,13 @@ struct MainTabs: View {
                 try? await Task.sleep(for: .seconds(posts.somethingIsHappening ? 4 : 30))
             }
         }
-        // "Add media" on an idea opens the Clips tab.
+        // Shared from Photos: the Clips tab picks it up.
         .onChange(of: ideaLink.openClips) { _, open in
             if open { tab = 0; ideaLink.openClips = false }
+        }
+        // Calendar → + → Add a clip, or an idea's Add media: "Make a post" pops up over the screen you're on.
+        .sheet(isPresented: $ideaLink.showMaker, onDismiss: { ideaLink.makerClosed() }) {
+            HomeView(asSheet: true).withJobBanner()
         }
         // Tapping the home-screen widget opens the Calendar.
         // Clips saving in the background: a bar above every tab that pushes the screen down.
