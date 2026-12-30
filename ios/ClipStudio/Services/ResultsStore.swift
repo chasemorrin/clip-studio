@@ -73,21 +73,6 @@ struct Audience: Hashable {
         }
     }
 
-    /// New followers on the day something posted and the day after (an estimate of what it brought).
-    func gainedAround(_ date: Date) -> Int? {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
-        let start = cal.startOfDay(for: date)
-        let window = days.filter { $0.day >= start && $0.day < start.addingTimeInterval(2 * 86400) }
-        return window.isEmpty ? nil : window.reduce(0) { $0 + $1.gained }
-    }
-}
-
-/// How many new followers + subscribers a post brought, and whether any of it is an estimate.
-struct FollowersBrought: Hashable {
-    var count: Int
-    var estimated: Bool
-    var label: String { "\(estimated ? "≈ " : "")+\(count)" }
 }
 
 /// A comment on a posted video.
@@ -131,7 +116,8 @@ struct Insights: Hashable {
     var length = ""
     var timing = ""
     var bestPosts: [String] = []
-    var followers = ""
+    var retention = ""
+    var engagement = ""
     var notesForSuggestions = ""
     var createdAt = Date()
     var postCount = 0
@@ -148,7 +134,8 @@ struct Insights: Hashable {
         length = d["length"] as? String ?? ""
         timing = d["timing"] as? String ?? ""
         bestPosts = d["bestPosts"] as? [String] ?? []
-        followers = d["followers"] as? String ?? ""
+        retention = d["retention"] as? String ?? ""
+        engagement = d["engagement"] as? String ?? ""
         notesForSuggestions = d["notesForSuggestions"] as? String ?? ""
         createdAt = Date(timeIntervalSince1970: d["createdAt"] as? Double ?? Date().timeIntervalSince1970)
         postCount = d["postCount"] as? Int ?? 0
@@ -271,28 +258,74 @@ final class ResultsStore: ObservableObject {
         return (history, comments)
     }
 
-    /// New followers + subscribers a post brought. YouTube and Instagram photo/carousel posts are exact;
-    /// for a reel, Instagram doesn't say, so it's estimated from followers gained the day it posted and the next.
-    func followersBrought(_ post: Post) -> FollowersBrought? {
-        let list = metrics[post.id] ?? []
-        var count = 0, estimated = false, any = false
-        if let yt = list.first(where: { !$0.isInstagram }), let n = yt.newFollowers {
-            count += n; any = true
-        }
-        if let ig = list.first(where: { $0.isInstagram }) {
-            if let n = ig.follows {
-                count += n; any = true
-            } else if let at = post.publishAt, let n = instagramAudience?.gainedAround(at) {
-                count += n; any = true; estimated = true
+    /// "Best posts": each post ranked against your own others on how the content landed, not on follower guesses.
+    /// Views (35%), engagement per view (35%: likes, comments ×2, shares ×3, saves ×3) and retention (30%: % watched,
+    /// or 100 − skip rate). Each is a percentile among your posts, so one huge number can't swamp the rest.
+    /// A post boosted with an ad is scored on its rates only: its views were partly paid for.
+    func bestPosts(_ posts: [Post]) -> [ScoredPost] {
+        struct Raw { let post: Post; let views: Int; let engagement: Double?; let retention: Double? }
+        let raws: [Raw] = posts.compactMap { p in
+            let list = metrics[p.id] ?? []
+            // A day of results at least, so a post from this morning isn't judged on a few hours.
+            guard !list.isEmpty, list.contains(where: { $0.ageHours >= 24 }) else { return nil }
+            let views = list.reduce(0) { $0 + ($1.views ?? 0) }
+            guard views > 0 else { return nil }
+            let acts = list.reduce(0.0) { a, m in
+                a + Double(m.likes ?? 0) + 2 * Double(m.comments ?? 0) + 3 * Double(m.shares ?? 0) + 3 * Double(m.saves ?? 0)
             }
+            let length = p.plan.map { $0.end - $0.start }
+            var watched: [Double] = []
+            for m in list {
+                if let pct = m.watchPct {
+                    watched.append(pct)
+                } else if let s = m.avgWatchSec, let length, length > 0 {
+                    watched.append(min(100, s / length * 100))
+                } else if let skip = m.skipRate {
+                    watched.append(100 - skip)
+                }
+            }
+            return Raw(post: p, views: views, engagement: acts / Double(views),
+                       retention: watched.isEmpty ? nil : watched.reduce(0, +) / Double(watched.count))
         }
-        return any ? FollowersBrought(count: count, estimated: estimated) : nil
+        /// Where a value sits among the others (0 = lowest, 1 = highest).
+        func percentile(_ v: Double, in all: [Double]) -> Double {
+            guard all.count > 1 else { return 0.5 }
+            let below = all.filter { $0 < v }.count, same = all.filter { $0 == v }.count
+            return (Double(below) + Double(same - 1) / 2) / Double(all.count - 1)
+        }
+        let organicViews = raws.filter { !$0.post.boosted }.map { Double($0.views) }
+        let engagements = raws.compactMap(\.engagement)
+        let retentions = raws.compactMap(\.retention)
+        return raws.map { r in
+            var parts: [(Double, Double)] = []
+            if !r.post.boosted { parts.append((0.35, percentile(Double(r.views), in: organicViews))) }
+            if let e = r.engagement { parts.append((0.35, percentile(e, in: engagements))) }
+            if let w = r.retention { parts.append((0.30, percentile(w, in: retentions))) }
+            let weight = parts.reduce(0) { $0 + $1.0 }
+            let score = weight > 0 ? parts.reduce(0) { $0 + $1.0 * $1.1 } / weight : 0
+            return ScoredPost(post: r.post, score: Int((score * 100).rounded()), views: r.views,
+                              watched: r.retention.map { Int($0.rounded()) }, perThousand: r.engagement.map { $0 * 1000 })
+        }
+        .sorted { $0.score != $1.score ? $0.score > $1.score : $0.views > $1.views }
     }
 
     /// Views across both platforms for a post.
     func totalViews(_ postID: String) -> Int {
         (metrics[postID] ?? []).reduce(0) { $0 + ($1.views ?? 0) }
     }
+}
+
+/// A post's place in "Best posts".
+struct ScoredPost: Identifiable {
+    let post: Post
+    /// 0–100, against your own other posts.
+    let score: Int
+    let views: Int
+    /// About how much of the clip people watched, in %.
+    let watched: Int?
+    /// Likes, comments, shares and saves (weighted) per 1,000 views.
+    let perThousand: Double?
+    var id: String { post.id }
 }
 
 /// 1234 → "1.2K", 1_500_000 → "1.5M".

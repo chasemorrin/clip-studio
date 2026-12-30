@@ -149,6 +149,7 @@ interface ItemRow {
   ig_sent_item: string | null; yt_sent_item: string | null; copy_of: string | null;
   source: string | null;
   collaborators: string | null; collab_note: string | null;
+  ad_boosted?: number | null; boosted?: number | null;
 }
 
 const toJson = (r: ItemRow) => ({
@@ -161,6 +162,8 @@ const toJson = (r: ItemRow) => ({
   // Posted outside Clip Studio (straight in Instagram or YouTube): only in Results, never on the calendar.
   importedFrom: r.source ?? null,
   collaborators: r.collaborators ? JSON.parse(r.collaborators) : [], collaboratorsNote: r.collab_note ?? null,
+  // Boosted with an ad: your setting wins; otherwise what Instagram says.
+  boosted: r.boosted != null ? r.boosted === 1 : r.ad_boosted === 1, boostedBy: r.boosted != null ? "you" : r.ad_boosted === 1 ? "instagram" : null,
   youtube: {
     state: r.yt_state, title: r.yt_title, description: r.yt_description, videoId: r.yt_video_id, privacy: r.yt_privacy, error: r.yt_error,
     url: r.yt_video_id ? `https://youtube.com/shorts/${r.yt_video_id}` : null,
@@ -186,6 +189,8 @@ async function applyFields(env: Env, uid: string, body: any, current: ItemRow | 
     f.collaborators = names.length ? JSON.stringify(names) : null;
     f.collab_note = null;
   }
+  // true / false: you say whether an ad boosted it; null: go by what Instagram says.
+  if ("boosted" in body) f.boosted = body.boosted === true ? 1 : body.boosted === false ? 0 : null;
   if ("coverMs" in body) f.cover_ms = Number.isFinite(body.coverMs) ? Math.max(0, Math.round(body.coverMs)) : null;
   if (Array.isArray(body.media)) {
     // "youtube": the full 9:16 version of a carousel's clip, for YouTube only (Instagram skips it).

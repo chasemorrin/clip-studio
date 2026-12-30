@@ -11,8 +11,18 @@ struct UpcomingPost: Codable, Hashable, Identifiable {
     let failed: Bool
     /// Went out today (optional so older saved data still loads).
     var posted: Bool? = nil
+    /// Has its clip or photos (optional so older saved data still loads; missing counts as made).
+    var made: Bool? = nil
 
     var isPosted: Bool { posted == true }
+    /// Made and set to post by itself: nothing left to do. Anything else shows greyed out on the widget.
+    var isReady: Bool { isPosted || (made != false && autoPost && !failed) }
+    /// What's still missing, for the widget's second line.
+    var missing: String? {
+        if isPosted || failed { return nil }
+        if made == false { return "not made yet" }
+        return autoPost ? nil : "not auto-posting"
+    }
 }
 
 enum UpcomingPosts {

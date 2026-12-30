@@ -28,7 +28,7 @@ struct ResultsView: View {
             List {
                 problems
                 followersSection
-                topFollowersSection
+                bestPostsSection
                 totalsSection
                 WhatsWorkingSection()
                 topPostsSection
@@ -134,37 +134,20 @@ struct ResultsView: View {
         }
     }
 
-    /// The posts that brought the most new followers and subscribers.
+    /// Your best posts, by how the content landed (views, % watched, likes, comments, shares, saves).
     @ViewBuilder
-    private var topFollowersSection: some View {
-        let ranked = posted.compactMap { p in results.followersBrought(p).map { RankedPost(post: p, brought: $0) } }
-            .filter { $0.brought.count > 0 }
-            .sorted { $0.brought.count > $1.brought.count }
-        if !ranked.isEmpty {
+    private var bestPostsSection: some View {
+        let ranked = results.bestPosts(posted)
+        if ranked.count >= 2 {
             Section {
                 ForEach(ranked.prefix(5)) { r in
-                    let post = r.post, brought = r.brought
-                    Button { open = post } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(post.title.isEmpty ? "Untitled" : post.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                if let at = post.publishAt {
-                                    Text(at.formatted(.dateTime.month(.abbreviated).day())).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            Text(brought.label)
-                                .font(.headline.monospacedDigit())
-                                .foregroundStyle(.green)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    Button { open = r.post } label: { BestPostRow(scored: r) }
+                        .buttonStyle(.plain)
                 }
             } header: {
-                Text("Posts that brought followers")
+                Label("Best posts", systemImage: "trophy")
             } footer: {
-                Text("YouTube subscribers and Instagram follows from photos and carousels are exact. Instagram doesn't count follows per reel, so for reels (≈) it's the followers gained the day it posted and the next.")
+                Text("Ranked against your own posts on views, how much of the clip people watched, and likes, comments, shares and saves per view. Posts boosted with an ad are ranked on watching and engagement only, since their views were partly paid for.")
             }
         }
     }
@@ -268,6 +251,8 @@ struct ResultsView: View {
 /// "What's working": waits for enough posts, then shows Claude's findings.
 struct WhatsWorkingSection: View {
     @ObservedObject private var results = ResultsStore.shared
+    /// The summary and first two findings show; the rest waits behind Show more.
+    @State private var expanded = false
 
     var body: some View {
         Section {
@@ -277,7 +262,7 @@ struct WhatsWorkingSection: View {
                     Text("From \(i.postCount) posts · updated \(i.createdAt.formatted(.relative(presentation: .named)))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(i.findings) { f in
+                ForEach(expanded ? i.findings : Array(i.findings.prefix(2))) { f in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(alignment: .firstTextBaseline) {
                             Text(f.title).font(.subheadline.weight(.semibold))
@@ -287,11 +272,24 @@ struct WhatsWorkingSection: View {
                         Text(f.detail).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                guidance("New followers", i.followers, icon: "person.badge.plus")
-                guidance("On-screen text", i.onScreenText, icon: "textformat")
-                guidance("Captions", i.captions, icon: "text.quote")
-                guidance("Length", i.length, icon: "timer")
-                guidance("When to post", i.timing, icon: "clock")
+                if expanded {
+                    guidance("Keeping people watching", i.retention, icon: "eye")
+                    guidance("Shares, saves and comments", i.engagement, icon: "paperplane")
+                    guidance("On-screen text", i.onScreenText, icon: "textformat")
+                    guidance("Captions", i.captions, icon: "text.quote")
+                    guidance("Length", i.length, icon: "timer")
+                    guidance("When to post", i.timing, icon: "clock")
+                }
+                Button {
+                    withAnimation { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(expanded ? "Show less" : "Show more")
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                }
                 Button {
                     Task { await results.refreshInsights() }
                 } label: {
@@ -358,10 +356,48 @@ struct GainBar: Identifiable {
     var id: String { "\(platform)-\(day.timeIntervalSince1970)" }
 }
 
-struct RankedPost: Identifiable {
-    let post: Post
-    let brought: FollowersBrought
-    var id: String { post.id }
+/// One of your best posts: title, why it ranks, and its views in green.
+struct BestPostRow: View {
+    let scored: ScoredPost
+
+    var body: some View {
+        let post = scored.post
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(post.title.isEmpty ? "Untitled" : post.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    if post.boosted { BoostedTag() }
+                }
+                Text(details).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(shortCount(scored.views)).font(.headline.monospacedDigit()).foregroundStyle(.green)
+                Text("views").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var details: String {
+        var parts: [String] = []
+        if let at = scored.post.publishAt { parts.append(at.formatted(.dateTime.month(.abbreviated).day())) }
+        if let w = scored.watched { parts.append("\(w)% watched") }
+        if let e = scored.perThousand { parts.append(String(format: "%.0f engagements per 1K views", e)) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// "Ad" tag for a post boosted with an ad.
+struct BoostedTag: View {
+    var body: some View {
+        Label("Boosted", systemImage: "megaphone.fill")
+            .font(.caption2.weight(.semibold))
+            .labelStyle(.titleAndIcon)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .foregroundStyle(.orange)
+            .background(Color.orange.opacity(0.15), in: Capsule())
+    }
 }
 
 struct AudienceTile: View {
@@ -432,9 +468,14 @@ struct PostResultRow: View {
                     Text(at.formatted(.dateTime.month(.abbreviated).day())).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if post.importedFrom != nil {
-                Label("Posted outside the app", systemImage: "arrow.down.circle")
-                    .font(.caption2).foregroundStyle(.secondary)
+            if post.importedFrom != nil || post.boosted {
+                HStack(spacing: 8) {
+                    if post.boosted { BoostedTag() }
+                    if post.importedFrom != nil {
+                        Label("Posted outside the app", systemImage: "arrow.down.circle")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             }
             ForEach(metrics.sorted { $0.platform < $1.platform }) { m in
                 MetricsLine(m: m)
@@ -530,6 +571,10 @@ struct PostResultsView: View {
     @State private var comments: [PostComment] = []
     @State private var loading = true
     @State private var error: String?
+    @State private var savingBoost = false
+    @EnvironmentObject private var posts: PostsStore
+    /// The post as it is now (so the Boosted switch shows its latest state).
+    private var current: Post { posts.allPosts.first { $0.id == post.id } ?? post }
 
     private func latest(_ platform: String) -> PostMetrics? {
         history.filter { $0.platform == platform }.max { $0.fetchedAt < $1.fetchedAt }
@@ -542,6 +587,7 @@ struct PostResultsView: View {
                     Section { HStack { ProgressView(); Text("Loading results…") } }
                 }
                 followersBroughtSection
+                if post.importedFrom != "youtube" { boostedSection }
                 if let ig = latest("instagram") { platformSection(ig, title: "Instagram", link: post.permalink) }
                 if let yt = latest("youtube") { platformSection(yt, title: "YouTube Shorts", link: post.youtube.url) }
                 if history.contains(where: { $0.views != nil }) {
@@ -577,11 +623,11 @@ struct PostResultsView: View {
         }
     }
 
+    /// Exact follows and subscribers only (Instagram doesn't say which reel brought a follower).
     @ViewBuilder
     private var followersBroughtSection: some View {
         let ig = latest("instagram"), yt = latest("youtube")
-        let reelEstimate = ig != nil && ig?.follows == nil ? post.publishAt.flatMap { ResultsStore.shared.instagramAudience?.gainedAround($0) } : nil
-        if ig?.follows != nil || yt?.subsGained != nil || reelEstimate != nil {
+        if ig?.follows != nil || yt?.subsGained != nil || ig?.profileVisits != nil {
             Section {
                 if let n = yt?.newFollowers {
                     followerRow("YouTube subscribers from this video", value: "\(n >= 0 ? "+" : "")\(n)", icon: "play.rectangle.fill", tint: .red)
@@ -592,16 +638,36 @@ struct PostResultsView: View {
                 if let v = ig?.profileVisits {
                     followerRow("Profile visits from this post", value: shortCount(v), icon: "person.crop.circle", tint: Theme.accent)
                 }
-                if let n = reelEstimate {
-                    followerRow("Instagram followers gained the day it posted and the next", value: "≈ +\(n)", icon: "camera.fill", tint: Theme.accent)
-                }
             } header: {
                 Label("New followers", systemImage: "person.badge.plus")
             } footer: {
-                if reelEstimate != nil {
-                    Text("Instagram doesn't count follows per reel, so this is your whole account's new followers around when it posted.")
-                }
+                if current.boosted { Text("Boosted with an ad, so some of these came from the ad.") }
             }
+        }
+    }
+
+    /// Boosted with an ad: Instagram says so when it can; you can always set it yourself.
+    private var boostedSection: some View {
+        Section {
+            Toggle(isOn: Binding(get: { current.boosted }, set: { v in
+                Task {
+                    savingBoost = true
+                    defer { savingBoost = false }
+                    do { try await posts.setBoosted(current, v) } catch { self.error = error.localizedDescription }
+                }
+            })) {
+                Label("Boosted with an ad", systemImage: "megaphone.fill")
+            }
+            .disabled(savingBoost)
+            if current.boostedBy == "you" {
+                Button("Go by what Instagram says") {
+                    Task { try? await posts.setBoosted(current, nil) }
+                }
+                .font(.footnote)
+            }
+        } footer: {
+            Text(current.boostedBy == "instagram" ? "Instagram says this post was boosted with an ad."
+                 : "Turn this on if you put money behind this post. Best posts and What's working then judge it on watching and engagement, not its paid views.")
         }
     }
 

@@ -284,6 +284,15 @@ async function checkInstagram(env: Env, acct: IgAccount & { insights_error?: str
   }
   await save(env, row, "instagram", age, s);
 
+  // Boosted with an ad? (Only answers with Facebook login; quietly skipped otherwise.) Once seen it stays.
+  try {
+    const b = await igFetch(`${base}/${row.ig_media_id}?${q({ fields: "boost_ads_list" })}`);
+    const ads = b.boost_ads_list?.data ?? b.boost_ads_list;
+    if (Array.isArray(ads) && ads.length) {
+      await env.DB.prepare("UPDATE items SET ad_boosted = 1 WHERE id = ? AND user_id = ?").bind(row.id, row.user_id).run();
+    }
+  } catch { /* not available for this login */ }
+
   // Comments (needs the comments permission; skipped quietly without it).
   try {
     const r = await igFetch(`${base}/${row.ig_media_id}/comments?${q({ fields: "id,text,username,timestamp,like_count", limit: "50" })}`);

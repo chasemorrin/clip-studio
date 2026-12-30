@@ -11,6 +11,7 @@ const MATURE_HOURS = 72;
 interface ItemRow {
   id: string; title: string; caption: string; format: string; plan: string | null; media: string;
   publish_at: number | null; ig_due_at: number | null; yt_due_at: number | null; yt_title: string | null; source: string | null;
+  ad_boosted: number | null; boosted: number | null;
 }
 interface MetricRow {
   item_id: string; platform: string; age_hours: number; views: number | null; reach: number | null; likes: number | null;
@@ -32,33 +33,35 @@ async function dataset(env: Env, uid: string, timeZone: string) {
   if (!mature.size) return [];
   const ids = [...mature.keys()];
   const { results: items } = await env.DB.prepare(
-    `SELECT id, title, caption, format, plan, media, publish_at, ig_due_at, yt_due_at, yt_title, source FROM items
+    `SELECT id, title, caption, format, plan, media, publish_at, ig_due_at, yt_due_at, yt_title, source, ad_boosted, boosted FROM items
      WHERE user_id = ? AND id IN (${ids.map(() => "?").join(",")})
      ORDER BY COALESCE(ig_due_at, yt_due_at, publish_at, 0)`
   ).bind(uid, ...ids).all<ItemRow>();
 
   const fmt = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "numeric", hour12: true });
-  const { results: igDays } = await env.DB.prepare(
-    "SELECT day, gained FROM audience_days WHERE user_id = ? AND platform = 'instagram'"
-  ).bind(uid).all<{ day: string; gained: number | null }>();
-  const gainedOn = new Map(igDays.map((d) => [d.day, d.gained]));
-  /** Instagram followers gained on the account the day a post went up and the day after. */
-  const followersAfter = (at: number) => {
-    const days = [0, 1].map((k) => new Date(at + k * 86400_000).toISOString().slice(0, 10));
-    const vals = days.map((d) => gainedOn.get(d));
-    return vals.some((v) => v == null) ? null : vals.reduce((a, v) => a! + (v || 0), 0);
-  };
   return items.map((it) => {
     let plan: any = null;
     try { plan = it.plan ? JSON.parse(it.plan) : null; } catch { /* ignore */ }
     const posted = (it.ig_due_at ?? it.yt_due_at ?? it.publish_at ?? 0) * 1000;
     const media = JSON.parse(it.media || "[]");
+    const seconds = plan && plan.end != null && plan.start != null ? Math.round(plan.end - plan.start) : null;
     const results: Record<string, unknown> = {};
     for (const m of mature.get(it.id) || []) {
       const r: Record<string, unknown> = {};
       for (const k of ["views", "reach", "likes", "comments", "saves", "shares", "avg_watch_sec", "watch_pct", "skip_rate",
         "follows", "profile_visits", "subs_gained", "subs_lost"] as const) {
         if (m[k] != null) r[k] = m[k];
+      }
+      // Rates, so posts of any size compare fairly (and an ad's extra views don't flatter them).
+      if (m.views) {
+        const per1k = (n: number | null) => (n == null ? undefined : Math.round((n / m.views!) * 10000) / 10);
+        r.likes_per_1k_views = per1k(m.likes);
+        r.comments_per_1k_views = per1k(m.comments);
+        r.shares_per_1k_views = per1k(m.shares);
+        r.saves_per_1k_views = per1k(m.saves);
+      }
+      if (m.watch_pct == null && m.avg_watch_sec != null && seconds) {
+        r.avg_pct_watched = Math.min(100, Math.round((m.avg_watch_sec / seconds) * 100));
       }
       r.days_after_posting = Math.round(m.age_hours / 24);
       results[m.platform] = r;
@@ -67,7 +70,7 @@ async function dataset(env: Env, uid: string, timeZone: string) {
       title: it.title,
       posted: posted ? fmt.format(new Date(posted)) : null,
       format: it.format,
-      seconds: plan && plan.end != null && plan.start != null ? Math.round(plan.end - plan.start) : null,
+      seconds,
       on_screen_text: plan?.onScreenText || null,
       text_seconds: plan?.textSeconds ?? null,
       text_color: plan?.textColor ?? null,
@@ -78,7 +81,8 @@ async function dataset(env: Env, uid: string, timeZone: string) {
       youtube_title: it.yt_title,
       // Posted straight in Instagram or YouTube: no on-screen text or clip length is known for it.
       posted_outside_app: it.source ? true : undefined,
-      followers_gained_next_2_days: posted ? followersAfter(posted) : null,
+      // Paid views: its reach, views and follows came partly from an ad.
+      boosted_with_ad: (it.boosted ?? it.ad_boosted) === 1 ? true : undefined,
       results,
     };
   });
@@ -99,7 +103,12 @@ export async function cachedInsights(env: Env, uid: string) {
 
 const SYSTEM = `You analyze a musician's short-form video results (Instagram Reels and YouTube Shorts) to find what works for their audience.
 You get one JSON object per post: what the clip was like (length, on-screen text and how long/where it showed, caption, when it was posted, carousel or not) and its results some days after posting.
-Compare posts against this creator's own typical results, not against the internet. The creator's top goal is GAINING FOLLOWERS AND SUBSCRIBERS: weigh "follows" (Instagram followers from a photo/carousel post), "subs_gained" (YouTube subscribers from a video) and "followers_gained_next_2_days" (Instagram followers gained on the account in the two days after a reel posted; an estimate, since Instagram doesn't count follows per reel) most heavily. Then views and reach, then saves, shares, comments, watch time, % watched and skip rate (lower is better) as signs the content landed.
+Compare posts against this creator's own typical results, not against the internet. The creator wants to gain followers and subscribers, but Instagram can't say which reel brought a follower, so judge posts on concrete measures of how the content itself landed:
+- Retention first: % watched ("watch_pct" on YouTube, "avg_pct_watched" on Instagram), average watch time and skip rate (lower is better). People who watch to the end are the ones who follow.
+- Then sharing and saving (shares_per_1k_views, saves_per_1k_views): the strongest signs someone wants more of you.
+- Then comments and likes per 1,000 views, then views and reach.
+- "follows" (photos/carousels) and "subs_gained" (YouTube) are exact counts from the platform; use them, but don't guess follows for reels.
+Posts with "boosted_with_ad": true had paid views. Never call them a top post or credit their content for their views, reach or follows; only their rates (% watched, shares/saves/likes per 1,000 views) say anything about the content, and say so when you mention them.
 Write every field except notesForSuggestions to the creator directly, in the second person ("you", "your posts"), never "he" or "the creator". Be honest about sample size: with few posts, say patterns are early. Never invent numbers; cite real ones from the data.
 Always answer by calling the save_insights tool once, with no other text. Its fields:
 {
@@ -109,8 +118,9 @@ Always answer by calling the save_insights tool once, with no other text. Its fi
   "captions": "what captions and YouTube titles have worked best, with examples",
   "length": "what clip lengths have done best",
   "timing": "which days and times have done best",
-  "bestPosts": [ "title of a standout post", ... up to 3 ],
-  "followers": "what has brought the most new followers and subscribers, with numbers",
+  "bestPosts": [ "title of a standout post (never one boosted with an ad)", ... up to 3 ],
+  "retention": "what keeps people watching: % watched, watch time and skip rate, with numbers and examples",
+  "engagement": "what gets shares, saves, comments and likes (per 1,000 views), with numbers and examples",
   "notesForSuggestions": "A compact paragraph (max 120 words) of concrete guidance for an AI that will write this creator's future on-screen text, captions and pick clip lengths. Only include what the data supports."
 }
 Give 3 to 6 findings.`;
@@ -127,9 +137,9 @@ const SAVE_TOOL = {
       findings: { type: "array", items: { type: "object", properties: { title: str, detail: str, strength: { type: "string", enum: ["strong", "some", "early"] } }, required: ["title", "detail", "strength"] } },
       onScreenText: str, captions: str, length: str, timing: str,
       bestPosts: { type: "array", items: str },
-      followers: str, notesForSuggestions: str,
+      retention: str, engagement: str, notesForSuggestions: str,
     },
-    required: ["summary", "findings", "onScreenText", "captions", "length", "timing", "bestPosts", "followers", "notesForSuggestions"],
+    required: ["summary", "findings", "onScreenText", "captions", "length", "timing", "bestPosts", "retention", "engagement", "notesForSuggestions"],
   },
 };
 

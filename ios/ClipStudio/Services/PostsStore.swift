@@ -44,6 +44,9 @@ struct Post: Identifiable, Hashable {
     /// Instagram usernames invited as collaborators (up to 3), and why they were left off if Instagram refused.
     var collaborators: [String] = []
     var collaboratorsNote: String?
+    /// Boosted with an ad (its views and follows are partly paid). boostedBy: "you" or "instagram".
+    var boosted = false
+    var boostedBy: String?
     var plan: ClipPlan?
     var youtube = YouTubeStatus()
 
@@ -107,6 +110,8 @@ struct Post: Identifiable, Hashable {
         importedFrom = d["importedFrom"] as? String
         collaborators = d["collaborators"] as? [String] ?? []
         collaboratorsNote = d["collaboratorsNote"] as? String
+        boosted = d["boosted"] as? Bool ?? false
+        boostedBy = d["boostedBy"] as? String
         plan = ClipPlan(json: d["plan"])
         youtube = YouTubeStatus(d["youtube"] as? [String: Any])
     }
@@ -283,7 +288,7 @@ final class PostsStore: ObservableObject {
         let next = upcoming.filter { ($0.publishAt ?? .distantPast) >= today }.prefix(10).map { p in
             UpcomingPost(id: p.id, title: p.title, date: p.publishAt ?? Date(), format: p.format,
                          autoPost: p.state == .scheduled || p.state == .posting || p.youtube.state == .scheduled || p.youtube.state == .uploading,
-                         failed: p.state == .failed || p.youtube.state == .failed)
+                         failed: p.state == .failed || p.youtube.state == .failed, made: !p.media.isEmpty)
         }
         // Today's posts that already went out stay on the widget (in green) until midnight.
         let postedToday = recentlyPosted.filter { p in p.publishAt.map { Calendar.current.isDateInToday($0) } ?? false }.map { p in
@@ -380,6 +385,12 @@ final class PostsStore: ObservableObject {
     }
 
     /// Sets a Reel's cover frame (milliseconds into the video, or nil to let Instagram pick).
+    /// Marks a post as boosted with an ad (true / false), or nil to go by what Instagram says.
+    func setBoosted(_ post: Post, _ boosted: Bool?) async throws {
+        try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: ["boosted": boosted.map { $0 as Any } ?? NSNull()])
+        await refresh()
+    }
+
     func setCover(_ post: Post, ms: Int?) async throws {
         try await APIClient.shared.request("PATCH", "v1/items/\(post.id)", json: ["coverMs": ms.map { $0 as Any } ?? NSNull()])
         await refresh()

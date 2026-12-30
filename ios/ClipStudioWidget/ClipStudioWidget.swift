@@ -3,6 +3,8 @@ import WidgetKit
 
 private let gold = Color(red: 0.85, green: 0.64, blue: 0.25)
 private let green = Color(red: 0.30, green: 0.78, blue: 0.40)
+/// Greyed-out red: due today but not ready yet.
+private let urgent = Color(red: 0.55, green: 0.22, blue: 0.22)
 
 struct UpcomingEntry: TimelineEntry {
     let date: Date
@@ -50,7 +52,7 @@ struct UpcomingProvider: TimelineProvider {
     static let sample: [UpcomingPost] = [
         UpcomingPost(id: "0", title: "Trio, live at the club", date: Date().addingTimeInterval(-2 * 3600), format: "reel", autoPost: true, failed: false, posted: true),
         UpcomingPost(id: "1", title: "Piano solo, live", date: Date().addingTimeInterval(3 * 3600), format: "reel", autoPost: true, failed: false),
-        UpcomingPost(id: "2", title: "Trio with dancers", date: Date().addingTimeInterval(2 * 86400), format: "reel", autoPost: true, failed: false),
+        UpcomingPost(id: "2", title: "Trio with dancers", date: Date().addingTimeInterval(2 * 86400), format: "reel", autoPost: false, failed: false, made: false),
         UpcomingPost(id: "3", title: "Studio photos", date: Date().addingTimeInterval(4 * 86400), format: "carousel", autoPost: true, failed: false),
     ]
 }
@@ -139,33 +141,36 @@ struct UpcomingWidgetView: View {
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(green, in: Capsule())
             } else if today {
-                Text("TODAY").font(.caption2.weight(.heavy)).foregroundStyle(.black)
+                Text(p.isReady ? "TODAY" : "TODAY · NOT READY").font(.caption2.weight(.heavy))
+                    .foregroundStyle(p.isReady ? Color.black : Color.white.opacity(0.85))
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(gold, in: Capsule())
+                    .background(p.isReady ? gold : urgent, in: Capsule())
             }
             Text(p.title.isEmpty ? "Untitled post" : p.title)
-                .font(.headline).foregroundStyle(.white).lineLimit(3)
-            Label(today ? p.date.formatted(date: .omitted, time: .shortened) : when(p), systemImage: icon(p))
-                .font(.caption).foregroundStyle(p.failed ? .orange : .white.opacity(0.7))
-                .lineLimit(1)
+                .font(.headline).foregroundStyle(.white.opacity(p.isReady ? 1 : 0.45)).lineLimit(3)
+            Label((today ? p.date.formatted(date: .omitted, time: .shortened) : when(p)) + (p.missing.map { " · \($0)" } ?? ""),
+                  systemImage: icon(p))
+                .font(.caption).foregroundStyle(p.failed ? .orange : .white.opacity(p.isReady ? 0.7 : 0.4))
+                .lineLimit(2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func row(_ p: UpcomingPost) -> some View {
         if p.isPosted { return AnyView(postedRow(p)) }
+        if !p.isReady { return AnyView(notReadyRow(p)) }
         let today = isToday(p)
         return AnyView(HStack(spacing: 8) {
             Image(systemName: icon(p))
                 .font(.caption)
-                .foregroundStyle(today ? Color.black : (p.failed ? Color.orange : gold))
+                .foregroundStyle(today ? Color.black : gold)
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
                 Text(p.title.isEmpty ? "Untitled post" : p.title)
                     .font(.subheadline.weight(today ? .bold : .semibold))
                     .foregroundStyle(today ? Color.black : Color.white)
                     .lineLimit(1)
-                Text(when(p) + (p.failed ? " · didn't post" : p.autoPost ? "" : " · not auto-posting"))
+                Text(when(p))
                     .font(.caption2)
                     .foregroundStyle(today ? Color.black.opacity(0.7) : Color.white.opacity(0.6))
                     .lineLimit(1)
@@ -175,6 +180,32 @@ struct UpcomingWidgetView: View {
         .padding(.horizontal, today ? 8 : 0)
         .padding(.vertical, today ? 5 : 0)
         .background(today ? gold : Color.clear, in: RoundedRectangle(cornerRadius: 8)))
+    }
+
+    /// Not made yet, not auto-posting, or failed: greyed out, so it's clear there's still something to do.
+    /// Due today: a greyed-out red, because it's urgent.
+    private func notReadyRow(_ p: UpcomingPost) -> some View {
+        let today = isToday(p)
+        return HStack(spacing: 8) {
+            Image(systemName: p.failed ? "exclamationmark.triangle.fill" : p.made == false ? "circle.dashed" : icon(p))
+                .font(.caption)
+                .foregroundStyle(p.failed ? Color.orange : Color.white.opacity(today ? 0.7 : 0.35))
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(p.title.isEmpty ? "Untitled post" : p.title)
+                    .font(.subheadline.weight(today ? .bold : .semibold))
+                    .foregroundStyle(Color.white.opacity(today ? 0.8 : 0.45))
+                    .lineLimit(1)
+                Text(when(p) + " · " + (p.failed ? "didn't post" : p.missing ?? ""))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(today ? 0.6 : 0.35))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, today ? 8 : 0)
+        .padding(.vertical, today ? 5 : 0)
+        .background(today ? urgent.opacity(0.7) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
     }
 
     /// A post that already went out today: green, with a check.
@@ -206,7 +237,7 @@ struct UpcomingWidgetView: View {
             Label("Up next", systemImage: "calendar").font(.caption2.weight(.bold))
             if let p {
                 Text(p.title.isEmpty ? "Untitled post" : p.title).font(.headline).lineLimit(1)
-                Text(when(p)).font(.caption).lineLimit(1)
+                Text(when(p) + (p.missing.map { " · \($0)" } ?? "")).font(.caption).lineLimit(1)
             } else {
                 Text("Nothing scheduled").font(.headline)
             }
@@ -222,7 +253,7 @@ struct ClipStudioWidget: Widget {
             UpcomingWidgetView(entry: entry)
         }
         .configurationDisplayName("Upcoming posts")
-        .description("Your next scheduled posts. Today's is highlighted, and today's posts that went out show in green.")
+        .description("Your next scheduled posts. Ones still to make or not auto-posting are greyed out (red if due today); posts that went out show in green.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular])
     }
 }

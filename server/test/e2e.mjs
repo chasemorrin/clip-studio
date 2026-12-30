@@ -482,6 +482,14 @@ try {
     const p = await api("PATCH", `/v1/items/${r.json.item.id}`, { collaborators: [] });
     assert.deepEqual(p.json.item.collaborators, []);
   });
+  await check("you can mark a post as boosted with an ad (and clear it)", async () => {
+    const r = await api("POST", "/v1/items", { title: "Boosted", format: "reel" });
+    assert.equal(r.json.item.boosted, false); assert.equal(r.json.item.boostedBy, null);
+    const on = await api("PATCH", `/v1/items/${r.json.item.id}`, { boosted: true });
+    assert.equal(on.json.item.boosted, true); assert.equal(on.json.item.boostedBy, "you");
+    const off = await api("PATCH", `/v1/items/${r.json.item.id}`, { boosted: null });
+    assert.equal(off.json.item.boosted, false); assert.equal(off.json.item.boostedBy, null);
+  });
   await check("a carousel posts its items to Instagram and only its tall clip to YouTube", async () => {
     const square = await clipOf(400_000); // the clip at 4:5, for the carousel
     const tall = await clipOf(900_000);   // the same clip at full height, for YouTube

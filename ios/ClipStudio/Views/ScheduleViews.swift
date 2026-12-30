@@ -867,7 +867,8 @@ struct PostCoachSheet: View {
             Captions: \(i.captions)
             Length: \(i.length)
             Timing: \(i.timing)
-            New followers: \(i.followers)
+            Retention: \(i.retention)
+            Engagement: \(i.engagement)
             Standout posts: \(i.bestPosts.joined(separator: "; "))
             """
         } else if !PerformanceNotes.text.isEmpty {
@@ -883,7 +884,7 @@ struct PostCoachSheet: View {
         \(learned)
 
         Do two things for the post below.
-        1. Rate how strong it is likely to be, mainly for gaining followers, judged against what has worked for him. Be honest: a 10 is rare. Say plainly what would hold it back.
+        1. Rate how strong it is likely to be, judged against what has worked for him: mostly how well it will hold attention (% watched) and get shared and saved, which is what brings followers. Be honest: a 10 is rare. Say plainly what would hold it back.
         2. Suggest a stronger version. Use its current on-screen text, caption and notes to understand what the clip is (the tune, the moment, who's playing). Keep the real facts in them and never invent names, venues or dates (use [brackets] for anything you'd need to know). On-screen text: minimal and lowercase, a few words. Caption: short and human, in the style of Danilo Pérez or Sullivan Fortner, with hashtags at the end if the current caption has them.
 
         Write everything to him directly, in the second person ("you", "your clip"), never "he" or "the creator".
